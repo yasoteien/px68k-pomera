@@ -18,6 +18,8 @@ LIBDIR=${X68_LIBDIR:-/usr/lib/px68k-pomera}
 MKFD="python3 $LIBDIR/tools/mkfd.py"
 [ -f "$LIBDIR/tools/mkfd.py" ] || MKFD="python3 $LIBDIR/mkfd.py"
 HUMAN=$LIBDIR/system/human302.xdf
+POWEROFF=$LIBDIR/x68/POWEROFF.R
+BINDIR=${X68_BINDIR:-$HOME/.local/bin}   # ゲームごとの起動の台本の置き場
 RETRO=http://retropc.net/x68000/software
 
 mkdir -p "$X68_HOME/games" "$X68_HOME/docs" "$X68_HOME/dl"
@@ -40,19 +42,32 @@ keepdocs() { # keepdocs <名前> <ディレクトリ> → 説明書（*.DOC・*.
 	mkdir -p "$X68_HOME/docs/$1"
 	find "$2" -maxdepth 3 -type f \( -iname '*.doc' -o -iname '*.txt' -o -iname '*.man' \) -exec cp {} "$X68_HOME/docs/$1/" \;
 }
+finish() { # finish <名前> <起動の FD>: ソフトを終えたら電源を切る（エミュレータも終わる）、名前だけで起動できる台本を置く
+	$MKFD --add-poweroff "$2" "$POWEROFF" >/dev/null || echo "$1: 電源断を足せませんでした（FD の空きが足りない）" >&2
+	mkdir -p "$BINDIR"
+	if [ -e "$BINDIR/$1" ] && ! grep -q "x68-get が作った" "$BINDIR/$1" 2>/dev/null; then
+		echo "$1: $BINDIR/$1 が既にあるので、起動の台本は置きません（x68 $1 で起動）" >&2
+	elif command -v "$1" >/dev/null 2>&1 && [ "$(command -v "$1")" != "$BINDIR/$1" ]; then
+		echo "$1: 同じ名前のコマンドがあるので、起動の台本は置きません（x68 $1 で起動）" >&2
+	else
+		printf '#!/bin/sh\n# x68-get が作った起動の台本（X68000 のソフト「%s」）\nexec x68 %s "$@"\n' "$1" "$1" > "$BINDIR/$1"
+		chmod +x "$BINDIR/$1"
+	fi
+}
 firstimg() { find "$1" -type f \( -iname '*.xdf' -o -iname '*.2hd' -o -iname '*.dim' \) | sort | head -1; }
 
-get_ch68() { a=$(fetch $RETRO/games/shooting/ch68/CH68_101.LZH); w=$(unpack "$a") && [ -n "$w" ] || return 1; cp "$(firstimg "$w")" "$X68_HOME/games/ch68.xdf"; keepdocs ch68 "$w"; }
-get_otoko() { a=$(fetch $RETRO/games/shooting/otoko/OTOK100I.LZH); w=$(unpack "$a") && [ -n "$w" ] || return 1; cp "$(firstimg "$w")" "$X68_HOME/games/otoko.xdf"; keepdocs otoko "$w"; }
+get_ch68() { a=$(fetch $RETRO/games/shooting/ch68/CH68_101.LZH) || return 1; w=$(unpack "$a") && [ -n "$w" ] || return 1; cp "$(firstimg "$w")" "$X68_HOME/games/ch68.xdf"; keepdocs ch68 "$w"; finish ch68 "$X68_HOME/games/ch68.xdf"; }
+get_otoko() { a=$(fetch $RETRO/games/shooting/otoko/OTOK100I.LZH) || return 1; w=$(unpack "$a") && [ -n "$w" ] || return 1; cp "$(firstimg "$w")" "$X68_HOME/games/otoko.xdf"; keepdocs otoko "$w"; finish otoko "$X68_HOME/games/otoko.xdf"; }
 get_sion2() {
-	a=$(fetch $RETRO/games/shooting/sion2/OH10_4.LZH); w=$(unpack "$a") && [ -n "$w" ] || return 1; cp "$(firstimg "$w")" "$X68_HOME/games/sion2_a.xdf"
-	a=$(fetch $RETRO/games/shooting/sion2/OH10_5.LZH); w=$(unpack "$a") && [ -n "$w" ] || return 1; cp "$(firstimg "$w")" "$X68_HOME/games/sion2_b.xdf"
+	a=$(fetch $RETRO/games/shooting/sion2/OH10_4.LZH) || return 1; w=$(unpack "$a") && [ -n "$w" ] || return 1; cp "$(firstimg "$w")" "$X68_HOME/games/sion2_a.xdf"
+	a=$(fetch $RETRO/games/shooting/sion2/OH10_5.LZH) || return 1; w=$(unpack "$a") && [ -n "$w" ] || return 1; cp "$(firstimg "$w")" "$X68_HOME/games/sion2_b.xdf"
 	# OH10_5 がゲームの FD（OH10_4 はソースの FD）。ゲームの FD から起動する
 	printf '%s\n%s\n' "$X68_HOME/games/sion2_b.xdf" "$X68_HOME/games/sion2_a.xdf" > "$X68_HOME/games/sion2.m3u"
+	finish sion2 "$X68_HOME/games/sion2_b.xdf"
 }
-get_sion4() { a=$(fetch $RETRO/games/shooting/sion4/OHXMAS21.LZH); w=$(unpack "$a") && [ -n "$w" ] || return 1; cp "$(firstimg "$w")" "$X68_HOME/games/sion4.xdf"; }
+get_sion4() { a=$(fetch $RETRO/games/shooting/sion4/OHXMAS21.LZH) || return 1; w=$(unpack "$a") && [ -n "$w" ] || return 1; cp "$(firstimg "$w")" "$X68_HOME/games/sion4.xdf"; finish sion4 "$X68_HOME/games/sion4.xdf"; }
 get_karatedo() {
-	a=$(fetch $RETRO/games/fighting/karatedo/karatedo.lzh); w=$(unpack "$a") && [ -n "$w" ] || return 1; d=$(find "$w" -maxdepth 2 -type d -iname f6 | head -1)
+	a=$(fetch $RETRO/games/fighting/karatedo/karatedo.lzh) || return 1; w=$(unpack "$a") && [ -n "$w" ] || return 1; d=$(find "$w" -maxdepth 2 -type d -iname f6 | head -1)
 	# F6.X の init_chrinf は名前の終わりに「move.b 0,(a0)+」（0 番地の中身）を書く。実機では 0 番地が 0 なので
 	# 動くが、エミュレータでは 0 でないことがあり、ファイル名が壊れて開けない。作者の意図どおり「move.b #0,(a0)+」に直す
 	python3 - "$d/F6.X" <<'PYEOF' || return 1
@@ -73,19 +88,21 @@ PYEOF
 		--text '\CONFIG.SYS=FILES     = 30\nBUFFERS   = 20 1024\nLASTDRIVE = Z:\nDEVICE    = \SYS\FLOAT2.X\nDEVICE    = \SYS\IOCS.X\n' \
 		--text '\AUTOEXEC.BAT=ECHO OFF\nF6 -low\n' "$@" >/dev/null || return 1
 	keepdocs karatedo "$d"
+	finish karatedo "$X68_HOME/games/karatedo.xdf"
 }
 get_jong() {
-	a=$(fetch $RETRO/games/think/jong/jong102.Lzh); w=$(unpack "$a")
+	a=$(fetch $RETRO/games/think/jong/jong102.Lzh) || return 1; w=$(unpack "$a")
 	$MKFD "$X68_HOME/games/jong.xdf" --base "$HUMAN" --sys --base-file '\SYS\FLOAT2.X' \
 		--text '\CONFIG.SYS=FILES     = 30\nBUFFERS   = 20 1024\nLASTDRIVE = Z:\nDEVICE    = \SYS\FLOAT2.X\n' \
 		--text '\AUTOEXEC.BAT=ECHO OFF\nJONG\n' \
 		--add "\\JONG.X=$w/jong.x" --add "\\JONG.MEM=$w/jong.mem" --add "\\JONG.FAC=$w/jong.fac" --add "\\PAI.PI=$w/pai.Pi" \
 		--dir "\\CONFIG=$w/CONFIG" >/dev/null || return 1
 	keepdocs jong "$w"
+	finish jong "$X68_HOME/games/jong.xdf"
 }
 get_otoko_g7() {
 	[ -s "$X68_HOME/games/otoko.xdf" ] || get_otoko   # ZMUSIC.X などは FD 版から取る
-	a=$(fetch $RETRO/games/shooting/otoko/OTOKO_G7.LZH); w=$(unpack "$a")
+	a=$(fetch $RETRO/games/shooting/otoko/OTOKO_G7.LZH) || return 1; w=$(unpack "$a")
 	t="$X68_HOME/dl/otoko_sys"; mkdir -p "$t"
 	for f in ZMUSIC.X HIOCS.X FLOAT2.X; do $MKFD --get "$X68_HOME/games/otoko.xdf" "\\SYS\\$f" "$t/$f" || return 1; done
 	set --; for f in "$w"/*; do fn=$(basename "$f" | tr a-z A-Z)
@@ -95,6 +112,7 @@ get_otoko_g7() {
 		--text '\CONFIG.SYS=FILES     = 20\nBUFFERS   = 99 1024\nLASTDRIVE = Z:\nDEVICE    = \SYS\FLOAT2.X\nDEVICE    = \SYS\HIOCS.X\n' \
 		--text '\AUTOEXEC.BAT=ECHO OFF\nPATH A:\;A:\SYS\nZMUSIC -M\nCD \OTOKO\nOTOKO\n' "$@" >/dev/null || return 1
 	keepdocs otoko_g7 "$w"
+	finish otoko_g7 "$X68_HOME/games/otoko_g7.xdf"
 }
 get_greversi() {
 	# 約 12MB で FD に入らないので、SASI の HDD（C:）に置き、FD から Human68k を起動して動かす
@@ -105,16 +123,26 @@ get_greversi() {
 		--text '\CONFIG.SYS=FILES     = 30\nBUFFERS   = 20 1024\nLASTDRIVE = Z:\nDEVICE    = \SYS\FLOAT2.X\n' \
 		--text '\AUTOEXEC.BAT=ECHO OFF\nC:\nCD \GREVERSI\nGREVERSI\n' >/dev/null || return 1
 	keepdocs greversi "$w"
+	finish greversi "$X68_HOME/games/greversi.xdf"
+}
+get_sxwindow() { # シャープが無償公開した SX-WINDOW ver3.1（システムディスクとアプリケーションディスク 1 の 2 枚組）
+	S=http://retropc.net/x68000/software/sharp/sxwindow
+	a=$(fetch $S/SXWN311I.LZH) || return 1; w=$(unpack "$a") && [ -n "$w" ] || return 1; cp "$(firstimg "$w")" "$X68_HOME/games/sxwindow_a.xdf"
+	a=$(fetch $S/SXWN312I.LZH) || return 1; w=$(unpack "$a") && [ -n "$w" ] || return 1; cp "$(firstimg "$w")" "$X68_HOME/games/sxwindow_b.xdf"
+	printf '%s\n%s\n' "$X68_HOME/games/sxwindow_a.xdf" "$X68_HOME/games/sxwindow_b.xdf" > "$X68_HOME/games/sxwindow.m3u"
+	keepdocs sxwindow "$w"
+	finish sxwindow "$X68_HOME/games/sxwindow_a.xdf"
 }
 get_rc() { # get_rc [曲の置き場]
-	a=$(fetch $RETRO/sound/rc/rcsystem/rc3013.Lzh); w=$(unpack "$a")
-	b=$(fetch $RETRO/sound/rc/rcsystem/conv3013.Lzh); v=$(unpack "$b") && [ -n "$v" ] || return 1
+	a=$(fetch $RETRO/sound/rc/rcsystem/rc3013.Lzh) || return 1; w=$(unpack "$a")
+	b=$(fetch $RETRO/sound/rc/rcsystem/conv3013.Lzh) || return 1; v=$(unpack "$b") && [ -n "$v" ] || return 1
 	out="$X68_HOME/games/rcsystem.xdf"
 	set -- --add "\\RCD.X=$w/rcd.x" --add "\\RCP.X=$w/rcp.x" --add "\\RCC.X=$w/rcc.x" --add "\\MMS.X=$w/mms.x" --add "\\ITOR.X=$v/ItoR.x"
 	$MKFD "$out" --base "$HUMAN" --sys --base-file '\SYS\FLOAT2.X' \
 		--text '\CONFIG.SYS=FILES     = 30\nBUFFERS   = 20 1024\nLASTDRIVE = Z:\nDEVICE    = \SYS\FLOAT2.X\n' \
 		--text '\AUTOEXEC.BAT=ECHO OFF\nPATH A:\\nRCD\nMMS\n' "$@" >/dev/null || return 1
 	keepdocs rc "$w"; keepdocs rc "$v"
+	finish rcsystem "$out"
 	if [ -n "${SONGS:-}" ]; then
 		# 曲を入るだけ足す（入らなくなったら止める）
 		n=0; for f in "$SONGS"/*; do
@@ -128,7 +156,7 @@ get_rc() { # get_rc [曲の置き場]
 	fi
 }
 
-NAMES="ch68 otoko sion2 sion4 karatedo jong otoko_g7 greversi"
+NAMES="ch68 otoko sion2 sion4 karatedo jong otoko_g7 greversi sxwindow"
 case "${1:-}" in
 	""|-h|--help) sed -n '2,12p' "$0" | sed 's/^# \{0,1\}//'; exit 0;;
 	list)
@@ -140,7 +168,8 @@ sion2      SION II（3D シューティング、2 枚組）
 sion4      SION IV（3D ポリゴンシューティング）
 karatedo   空手道（格闘、要ジョイスティック）
 jong       じょんぐ（麻雀、マウスで操作）
-rc         RC-System（MIDI 演奏）。x68-get rc <曲の置き場> で曲も入れる
+rc         RC-System（MIDI 演奏）。x68-get rc <曲の置き場> で曲も入れる（起動は rcsystem）
+sxwindow   SX-WINDOW ver3.1（シャープが無償公開したウインドウシステム、マウスで操作）
 greversi   ごーじゃすリバーシ（約 12MB。HDD イメージ greversi.hdf を作る）
 EOF
 		exit 0;;
@@ -152,5 +181,5 @@ for name in "$@"; do
 	case " $NAMES " in *" $name "*) ;; *) die "知らない名前です: $name（x68-get list で一覧）";; esac
 	if "get_$name"; then echo "$name: できました"; else echo "$name: 失敗しました" >&2; rc_all=1; fi
 done
-echo "置き場: $X68_HOME/games（起動は x68 <名前>）"
+echo "置き場: $X68_HOME/games（起動は x68 <名前>、または名前だけ。$BINDIR が PATH に無ければ足す）"
 exit $rc_all

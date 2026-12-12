@@ -1,7 +1,8 @@
 #!/bin/sh
 # x68: Pomera で X68000 のソフトを動かす。
 #
-#   x68 <名前|FD イメージ|.m3u> [MHz]      例: x68 ch68 ／ x68 rcsystem ／ x68 ~/my.xdf 25
+#   x68 [<名前|FD イメージ|.m3u>] [MHz]    例: x68 ch68 ／ x68 rcsystem ／ x68 ~/my.xdf 25
+#     名前を省くと Human68k 3.02 で起動する（終わる時は POWEROFF と打つ）
 #     名前は $X68_HOME/games（既定 ~/x68k/games）の物。x68-get で取ってくる
 #     MHz の既定は 16（XVI 相当）
 #   環境変数:
@@ -21,7 +22,14 @@ if [ ! -d "$LIBDIR" ]; then   # リポジトリから直接使う時
 else
 	CORE=$LIBDIR/px68k_libretro.so
 fi
-g=${1:?"使い方: x68 <名前|FD イメージ|.m3u> [MHz]"}
+g=${1:-human}   # 名前を省くと Human68k 3.02 で起動する（A> が出る。終わる時は POWEROFF と打つ）
+if [ "$g" = human ] && [ ! -f "$X68_HOME/games/human.xdf" ]; then
+	# 書き込めるように手元に写し、電源を切るコマンド POWEROFF.R を入れる（AUTOEXEC.BAT は変えない）
+	mkdir -p "$X68_HOME/games"
+	cp "$LIBDIR/system/human302.xdf" "$X68_HOME/games/human.xdf"
+	chmod u+w "$X68_HOME/games/human.xdf"
+	python3 "$LIBDIR/tools/mkfd.py" --append "$X68_HOME/games/human.xdf" "\\POWEROFF.R=$LIBDIR/x68/POWEROFF.R" >/dev/null
+fi
 mhz=${2:-16}
 if [ -f "$g" ]; then img=$g
 elif [ -f "$X68_HOME/games/$g.m3u" ]; then img=$X68_HOME/games/$g.m3u

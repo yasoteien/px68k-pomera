@@ -10,6 +10,7 @@
 #   mkfd.py --list <イメージ> [<A:のパス>]   中身を一覧する
 #   mkfd.py --get <イメージ> <A:のパス> <出力>  1 ファイル取り出す
 #   mkfd.py --append <イメージ> <A:のパス>=<ファイル>...  できている FD・HDD に足す
+#   mkfd.py --add-poweroff <イメージ> <POWEROFF.R>  ソフトを終えたら電源を切る（AUTOEXEC.BAT の最後に足す）
 #   mkfd.py --hdd <出力.hdf> [--add・--dir・--text ...]  40MB の SASI の HDD を作る（データ用。起動は FD から）
 #
 # ブートセクタ（IPL と BPB）はベースの物を写す。HUMAN.SYS は IPL が読めるよう先頭に連続で置く。
@@ -207,6 +208,17 @@ class Fd:
     def free_bytes(self):
         return sum(1 for c in range(2, self.nclus) if self.fat_get(c) == 0) * self.sec
 
+    def delete(self, path):
+        """ファイルを消す（無ければ何もしない）"""
+        _, _, hit = self.lookup(path)
+        if not hit:
+            return False
+        _, attr, c, size, off = hit
+        for x in self.chain(c):
+            self.fat_set(x, 0)
+        self.d[off] = 0xe5
+        return True
+
 
 # ---- SASI の HDD（WebX68k の fat.ts の createFormattedHdd と同じ形）----
 H_BLOCK = 256                 # パーティションの表の単位
@@ -295,6 +307,25 @@ def main(argv):
             f.write(fd.d)
         print(f"{img}: 空き {fd.free_bytes()} バイト")
         return
+    if len(argv) >= 2 and argv[1] == "--add-poweroff":
+        # mkfd.py --add-poweroff <イメージ> <POWEROFF.R>
+        #   A:\POWEROFF.R を置き、AUTOEXEC.BAT の最後に A:\POWEROFF.R の行を足す（ソフトを終えたら電源を切る）
+        img = argv[2]
+        fd = open_vol(open(img, "rb").read())
+        fd.delete("\\POWEROFF.R")
+        fd.write("\\POWEROFF.R", open(argv[3], "rb").read())
+        _, _, hit = fd.lookup("\\AUTOEXEC.BAT")
+        old = fd.read("\\AUTOEXEC.BAT") if hit else b""
+        old = old.split(b"\x1a")[0]                      # 終わりの印（^Z）より後は捨てる
+        if b"POWEROFF" not in old.upper():
+            if old and not old.endswith(b"\n"):
+                old += b"\r\n"                          # 最後の行に改行が無い時は足す
+            fd.delete("\\AUTOEXEC.BAT")
+            fd.write("\\AUTOEXEC.BAT", old + b"A:\\POWEROFF.R\r\n")
+        with open(img, "wb") as f:
+            f.write(fd.d)
+        print(f"{img}: 電源断を足しました（空き {fd.free_bytes()} バイト）")
+        return
     if len(argv) >= 2 and argv[1] == "--get":
         # mkfd.py --get <イメージ> <A:のパス> <出力のファイル>
         fd = open_vol(open(argv[2], "rb").read())
@@ -333,7 +364,8 @@ def main(argv):
         print(f"{out}: 空き {fd.free_bytes()} バイト")
         return
     if len(argv) < 4 or "--base" not in argv:
-        print("".join(l[2:] for l in open(__file__, encoding="utf-8") if l.startswith("# ")))
+        head = open(__file__, encoding="utf-8").read().split("import os")[0]
+        print("".join(l[2:] + "\n" for l in head.splitlines() if l.startswith("# ")))
         raise SystemExit(2)
     out = argv[1]
     base = Fd(open(argv[argv.index("--base") + 1], "rb").read())

@@ -44,6 +44,7 @@ static const char *opt_ram = "12MB";
 static const char *opt_fskip = NULL; /* px68k_frameskip: "1/2 Frame" など */
 static const char *opt_hdd = NULL;   /* --hdd: SASI の HDD0（コアの px68k_pomera_hdd0） */
 static int opt_headless = 0, opt_vsync = 0;
+static volatile int shutdown_req = 0; /* X68000 のソフトが電源を切った（RETRO_ENVIRONMENT_SHUTDOWN） */
 static int opt_sync_display = 0; /* 液晶の周波数を X68000 の画面に合わせる */
 static double opt_seconds = 60.0;
 static int opt_pin = 0; /* --pin: 計算=CPU3、描画=CPU2、音=CPU1 に固定（CPU0 は USB の割り込み） */
@@ -170,6 +171,8 @@ static bool env_cb(unsigned cmd, void *data)
       m->read = midi_read; m->write = midi_write; m->flush = midi_flush;
       return true;
    }
+   case RETRO_ENVIRONMENT_SHUTDOWN:
+      shutdown_req = 1; return true;
    case RETRO_ENVIRONMENT_GET_VARIABLE_UPDATE:
       *(bool *)data = false; return true;
    case RETRO_ENVIRONMENT_GET_VARIABLE: {
@@ -385,8 +388,14 @@ static void input_pump(void)
       if (r) key_state[r] = ev.value ? 1 : 0;
       if (ev.code == KEY_ESC) esc_down_at = ev.value ? (ev.value == 1 ? now_ms() : esc_down_at) : 0;
    }
-   /* ESC を 2 秒押し続けたら終わる */
+   /* ESC を 2 秒押し続けたら終わる。パッドは SELECT と START を同時に 2 秒 */
    if (esc_down_at > 0 && now_ms() - esc_down_at > 2000) want_quit = 1;
+   {
+      static double both_at;
+      uint16_t m = (1 << RETRO_DEVICE_ID_JOYPAD_SELECT) | (1 << RETRO_DEVICE_ID_JOYPAD_START);
+      if ((pad_bits[0] & m) == m) { if (both_at == 0) both_at = now_ms(); else if (now_ms() - both_at > 2000) want_quit = 1; }
+      else both_at = 0;
+   }
 }
 
 static void pad_event(const SDL_Event *e)
@@ -415,11 +424,35 @@ static void pad_event(const SDL_Event *e)
    }
 }
 
-static void poll_cb(void) {}
+/* マウス: 描画のスレッドが SDL の相対移動を足し込み、コアが入力を読む時（poll）に 1 コマ分をまとめて渡す */
+static volatile int mouse_acc_x, mouse_acc_y, mouse_btn;
+static int mouse_fx, mouse_fy;
+static void mouse_event(const SDL_Event *e)
+{
+   if (e->type == SDL_MOUSEMOTION) { __sync_fetch_and_add(&mouse_acc_x, e->motion.xrel); __sync_fetch_and_add(&mouse_acc_y, e->motion.yrel); }
+   else if (e->type == SDL_MOUSEBUTTONDOWN || e->type == SDL_MOUSEBUTTONUP) {
+      int bit = e->button.button == SDL_BUTTON_LEFT ? 1 : e->button.button == SDL_BUTTON_RIGHT ? 2 : 0;
+      if (bit) { if (e->type == SDL_MOUSEBUTTONDOWN) __sync_fetch_and_or(&mouse_btn, bit); else __sync_fetch_and_and(&mouse_btn, ~bit); }
+   }
+}
+static void poll_cb(void)
+{
+   mouse_fx = __sync_lock_test_and_set(&mouse_acc_x, 0);
+   mouse_fy = __sync_lock_test_and_set(&mouse_acc_y, 0);
+}
 static int16_t input_cb(unsigned port, unsigned dev, unsigned idx, unsigned id)
 {
    (void)idx;
    if (dev == RETRO_DEVICE_KEYBOARD) return id < RETROK_LAST ? key_state[id] : 0;
+   if (dev == RETRO_DEVICE_MOUSE && port == 0) {
+      switch (id) {
+      case RETRO_DEVICE_ID_MOUSE_X: return (int16_t)mouse_fx;
+      case RETRO_DEVICE_ID_MOUSE_Y: return (int16_t)mouse_fy;
+      case RETRO_DEVICE_ID_MOUSE_LEFT: return (mouse_btn & 1) ? 1 : 0;
+      case RETRO_DEVICE_ID_MOUSE_RIGHT: return (mouse_btn & 2) ? 1 : 0;
+      default: return 0;
+      }
+   }
    if (dev == RETRO_DEVICE_JOYPAD && port < 2) {
       if (id == RETRO_DEVICE_ID_JOYPAD_MASK) return (int16_t)pad_bits[port];
       return id < 16 ? (pad_bits[port] >> id) & 1 : 0;
@@ -464,7 +497,7 @@ static void *core_thread(void *p)
       struct itimerval it = { { 0, 1000 }, { 0, 1000 } }; setitimer(ITIMER_PROF, &it, NULL);
    }
    core_t0 = now_ms();
-   for (long i = 0; i < a->nframes && !core_done && guest_acc_ms < opt_seconds * 1000; i++) {
+   for (long i = 0; i < a->nframes && !core_done && !shutdown_req && guest_acc_ms < opt_seconds * 1000; i++) {
       double fd = 1000.0 / cur_fps; /* このコマの実機での長さ */
       if (opt_sync_display) {
          /* 液晶の書き換えに合わせて歩む: 行列に 3 枚たまっていたら、描画側が 1 枚出すまで待つ */
@@ -581,7 +614,7 @@ static int run_threaded(long nframes, double fps, SDL_Renderer *ren, double *tco
    SDL_Texture *tex = NULL; int tw = 0, th_ = 0; long presented = 0;
    while (!core_done) {
       SDL_Event e;
-      while (SDL_PollEvent(&e)) { if (e.type == SDL_QUIT) core_done = 1; if (e.type == SDL_CONTROLLERDEVICEADDED) pad_event(&e); }
+      while (SDL_PollEvent(&e)) { if (e.type == SDL_QUIT) core_done = 1; if (e.type == SDL_CONTROLLERDEVICEADDED) pad_event(&e); mouse_event(&e); }
       { SDL_Event z; z.type = 0; pad_event(&z); }
       input_pump();
       if (want_quit) core_done = 1;
@@ -682,7 +715,7 @@ int main(int argc, char **argv)
          "  --ram <1MB..12MB>   メモリ（既定 12MB）\n"
          "  --hdd <HDD イメージ> SASI の HDD をつなぐ（起動は --disk の FD から。Human68k では C: になる）\n"
          "  測る時: --headless --seconds <秒> --ppm <最後の画面> ／ 環境変数 X68PROF・X68TRACE・X68FRAMEHASH\n"
-         "  終わり方: ESC を 2 秒押し続ける\n");
+         "  終わり方: ESC を 2 秒押し続ける・パッドの SELECT と START を同時に 2 秒・X68000 のソフトが電源を切る\n");
       return 2;
    }
 
@@ -728,6 +761,7 @@ int main(int argc, char **argv)
       fprintf(stderr, "video=%s display=%dx%d@%d renderer=%s GL_RENDERER=%s vsync=%d\n", SDL_GetCurrentVideoDriver(), dm.w, dm.h, dm.refresh_rate,
               ri.name, glGetString ? (const char *)glGetString(0x1F01) : "?", opt_vsync);
       SDL_ShowCursor(SDL_DISABLE);
+      SDL_SetRelativeMouseMode(SDL_TRUE); /* マウスは動いた量で X68000 のマウスへ渡す */
       kbd_open();
    }
 
@@ -743,7 +777,7 @@ int main(int argc, char **argv)
    if (opt_audio) { audio_rate = (unsigned)(av.timing.sample_rate + 0.5); ring_w = ring_r = 0; pthread_create(&ath, NULL, audio_thread, NULL); fprintf(stderr, "audio=%s rate=%u\n", opt_audio, audio_rate); }
    if (opt_threaded && !opt_headless) { int rc = run_threaded(nframes, fps, ren, tcore, tpres); if (opt_audio) { audio_quit = 1; pthread_join(ath, NULL); printf("audio rate=%u starve=%ld xrun=%ld overflow=%ld\n", audio_rate, audio_starve, audio_xrun, ring_overflow); } if (opt_midi || midi_bytes) printf("midi bytes=%ld dropped_pad=%ld\n", midi_bytes, midi_dropped); return rc; }
    long done = 0; double t0 = now_ms(); int quit = 0;
-   for (; done < nframes && !quit && guest_acc_ms < opt_seconds * 1000; done++) {
+   for (; done < nframes && !quit && !shutdown_req && guest_acc_ms < opt_seconds * 1000; done++) {
       double fd = 1000.0 / cur_fps;
       double a = now_ms();
       if (ft_cb) ft_cb(ft_ref); /* 1 コマ分の時間を渡す（RetroArch の固定の歩みと同じ） */
