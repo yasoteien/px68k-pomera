@@ -1460,6 +1460,18 @@ static void update_variables(int running)
          Config.save_fdd_path = 1;
    }
 
+#ifdef PX68K_POMERA
+   /* Pomera 用のフロントエンドは、SASI の HDD0 の場所をこの値で渡す（FD から起動して HDD をつなぐため。
+    * コマンドラインは FD と HDD を同時に受け取れず、設定ファイルの HDD0 はこの値より先に読まれる） */
+   var.key    = "px68k_pomera_hdd0";
+   var.value  = NULL;
+   if (environ_cb(RETRO_ENVIRONMENT_GET_VARIABLE, &var) && var.value && var.value[0])
+   {
+      strncpy(Config.HDImage[0], var.value, MAX_PATH - 1);
+      Config.HDImage[0][MAX_PATH - 1] = '\0';
+   }
+#endif
+
    var.key    = "px68k_save_hdd_path";
    var.value  = NULL;
 
