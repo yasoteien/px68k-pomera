@@ -69,6 +69,18 @@ ifneq (,$(findstring unix,$(platform)))
 	SHARED := -shared -Wl,--no-undefined -Wl,--version-script=link.T
 	FLAGS += -D__LINUX__
 
+# Pomera DM250（Rockchip RK3128、Cortex-A7、armhf）
+#   make -f Makefile.libretro platform=pomera CC=arm-linux-gnueabihf-gcc CXX=arm-linux-gnueabihf-g++
+#   CPU コアは C68K（既定）。WebX68k の監視を外し、MIDI の遅らせはフロントエンドに任せる
+else ifeq ($(platform), pomera)
+	A7FLAGS := -O2 -march=armv7ve -mtune=cortex-a7 -mfpu=neon-vfpv4 -mfloat-abi=hard
+	CFLAGS += -g $(A7FLAGS)
+	CXXFLAGS += -g $(A7FLAGS) -fno-merge-constants
+	TARGET := $(TARGET_NAME)_libretro.so
+	fpic := -fPIC
+	SHARED := -shared -Wl,--no-undefined -Wl,--version-script=link.T
+	FLAGS += -D__LINUX__ -DPX68K_POMERA -DPX68K_NO_WEBX68K_HOOKS
+
 # OS X
 else ifeq ($(platform), osx)
    	TARGET := $(TARGET_NAME)_libretro.dylib
