@@ -180,7 +180,10 @@ static bool env_cb(unsigned cmd, void *data)
       else if (!strcmp(v->key, "px68k_frameskip")) v->value = opt_fskip;
       else if (!strcmp(v->key, "px68k_pomera_hdd0")) v->value = opt_hdd;
       else if (!strcmp(v->key, "px68k_adjust_frame_rates") && opt_sync_display) v->value = "disabled"; /* 丸めない本来の周波数（55.46・61.46）を使う */
-      else if (!strcmp(v->key, "px68k_midi_output")) v->value = opt_midi ? "enabled" : "disabled";
+      /* MIDI ボード（CZ-6BM1）の模倣は、MIDI の出口が無くても常に「有り」にする。px68k は読み出しの
+       * バスエラーを CPU に伝えないので、ボード無しだと ZMUSIC などが「有り」と誤って判断し、
+       * 送信の準備ができるのを永久に待って固まる（男弾・SION IV で確認）。出口が無ければ送った物は捨てる */
+      else if (!strcmp(v->key, "px68k_midi_output")) v->value = "enabled";
       else if (!strcmp(v->key, "px68k_midi_output_type")) v->value = opt_midi_type;
       return v->value != NULL;
    }
