@@ -2666,3 +2666,7 @@ void retro_run(void)
 #endif
    video_cb(videoBuffer, retrow, retroh, retro_pitch << 1);
 }
+
+/* フロントエンド用: 今のフレームの中で何割まで進んだか（走査線の位置）。
+ * MIDI など、フレームの途中で出た出力に 1 フレームより細かい時刻を付けるために使う。 */
+float px68k_vline_frac(void) { return VLINE_TOTAL ? (float)vline / (float)VLINE_TOTAL : 0.0f; }

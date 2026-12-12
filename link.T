@@ -1,5 +1,5 @@
 {
-   global: retro_*;
+   global: retro_*; px68k_vline_frac;
    local: *;
 };
 
