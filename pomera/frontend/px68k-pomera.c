@@ -542,7 +542,7 @@ static void *core_thread(void *p)
             fprintf(stderr, "[core] fps=%.2f budget=%.1fms avg=%.1fms max=%.1fms late+%ld behind=%.0fms\n",
                     cur_fps, fd, sum / cnt, mx, late_frames - late0, (now_ms() - core_t0) - guest_acc_ms);
             if (opt_sync_display) fprintf(stderr, "[video] queue=%lu repeats=%ld drops=%ld\n", q_w - q_r, q_repeats, q_drops);
-            if (opt_midi) { static long mb0; fprintf(stderr, "[midi] bytes/s=%.0f backlog=%lu overflow=%ld late=%ld late_max=%.0fms stuck_dropped=%ld\n", (midi_bytes - mb0) / 5.0, midi_w - midi_r, midi_ring_overflow, midi_late, midi_late_max, midi_stuck); midi_late_max = 0; mb0 = midi_bytes; }
+            if (opt_midi) { static long mb0; fprintf(stderr, "[midi] bytes/s=%.0f backlog=%lu overflow=%ld late=%ld late_max=%.0fms stuck_dropped=%ld skew=%.0fms\n", (midi_bytes - mb0) / 5.0, midi_w - midi_r, midi_ring_overflow, midi_late, midi_late_max, midi_stuck, (now_ms() - midi_t0()) - guest_acc_ms); midi_late_max = 0; mb0 = midi_bytes; }
             rep_t = now_ms(); sum = mx = 0; cnt = 0; late0 = late_frames;
          }
       }
