@@ -12,7 +12,7 @@
 #   mkfd.py --append <イメージ> <A:のパス>=<ファイル>...  できている FD に足す
 #
 # ブートセクタ（IPL と BPB）はベースの物を写す。HUMAN.SYS は IPL が読めるよう先頭に連続で置く。
-# ファイル名は 8.3 文字まで（Human68k の長い名前には対応しない）。
+# ファイル名は Human68k の形（基本名 18 文字・拡張子 3 文字まで）。
 #
 # Copyright (C) 2026 yasoteien. GPL-2.0（リポジトリの COPYING）。
 import os
@@ -89,7 +89,7 @@ class Fd:
                 break
             if e[0] == 0xe5 or e[11] & 0x08:
                 continue
-            name = e[0:8].decode("cp932", "replace").rstrip()
+            name = (e[0:8] + e[12:22].rstrip(b"\0")).decode("cp932", "replace").rstrip()
             ext = e[8:11].decode("cp932", "replace").rstrip()
             yield (name + ("." + ext if ext else ""), e[11], struct.unpack("<H", e[26:28])[0],
                    struct.unpack("<I", e[28:32])[0], off)
@@ -123,21 +123,34 @@ class Fd:
         for off in self.dir_slots(dcl):
             if self.d[off] in (0, 0xe5):
                 return off
-        raise SystemExit("ディレクトリがいっぱいです（サブディレクトリの拡張には未対応）")
+        if dcl == 0:
+            raise SystemExit(f"ルートディレクトリがいっぱいです（{ROOT_ENT} 個まで）")
+        # サブディレクトリは、空いているクラスタを 1 つ継ぎ足して広げる
+        last = self.chain(dcl)[-1]
+        for c in range(2, NCLUS):
+            if self.fat_get(c) == 0:
+                self.fat_set(last, c)
+                self.fat_set(c, 0xfff)
+                self.d[self.cl_off(c):self.cl_off(c) + SEC] = bytes(SEC)
+                return self.cl_off(c)
+        raise SystemExit("FD の空きが足りません")
 
     @staticmethod
-    def _name83(name):
-        base, _, ext = name.upper().partition(".")
-        if not base or len(base) > 8 or len(ext) > 3:
-            raise SystemExit(f"8.3 文字に収まらない名前です: {name}")
-        return base.ljust(8).encode("ascii") + ext.ljust(3).encode("ascii")
+    def _name(name):
+        """Human68k の名前: 基本名 18 文字まで（8 文字を超えた分は予備の 10 バイト name2 へ）・拡張子 3 文字まで"""
+        base, _, ext = name.upper().rpartition(".") if "." in name else (name.upper(), "", "")
+        b = base.encode("cp932"); x = ext.encode("cp932")
+        if not b or len(b) > 18 or len(x) > 3:
+            raise SystemExit(f"Human68k の名前（基本名 18・拡張子 3 文字まで）に収まりません: {name}")
+        return b[:8].ljust(8, b" ") + x.ljust(3, b" "), b[8:18].ljust(10, b"\0")
 
     def _put_entry(self, dcl, name, attr, cl, size):
         off = self._free_slot(dcl)
         t = time.localtime()
         tm = (t.tm_hour << 11) | (t.tm_min << 5) | (t.tm_sec // 2)
         dt = ((t.tm_year - 1980) << 9) | (t.tm_mon << 5) | t.tm_mday
-        e = self._name83(name) + bytes([attr]) + bytes(10) + struct.pack("<HHHI", tm, dt, cl, size)
+        nm, name2 = self._name(name)
+        e = nm + bytes([attr]) + name2 + struct.pack("<HHHI", tm, dt, cl, size)
         self.d[off:off + 32] = e
 
     def write(self, path, data):
@@ -155,6 +168,9 @@ class Fd:
         self._put_entry(dcl, name, 0x20, c, len(data))
 
     def mkdir(self, path):
+        parts = [p for p in path.replace("/", "\\").split("\\") if p]
+        for k in range(1, len(parts)):
+            self.mkdir("\\" + "\\".join(parts[:k]))
         dcl, name, hit = self.lookup(path)
         if hit:
             return hit[2]

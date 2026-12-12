@@ -42,21 +42,23 @@ keepdocs() { # keepdocs <名前> <ディレクトリ> → 説明書（*.DOC・*.
 }
 firstimg() { find "$1" -type f \( -iname '*.xdf' -o -iname '*.2hd' -o -iname '*.dim' \) | sort | head -1; }
 
-get_ch68() { a=$(fetch $RETRO/games/shooting/ch68/CH68_101.LZH); w=$(unpack "$a"); cp "$(firstimg "$w")" "$X68_HOME/games/ch68.xdf"; keepdocs ch68 "$w"; }
-get_otoko() { a=$(fetch $RETRO/games/shooting/otoko/OTOK100I.LZH); w=$(unpack "$a"); cp "$(firstimg "$w")" "$X68_HOME/games/otoko.xdf"; keepdocs otoko "$w"; }
+get_ch68() { a=$(fetch $RETRO/games/shooting/ch68/CH68_101.LZH); w=$(unpack "$a") && [ -n "$w" ] || return 1; cp "$(firstimg "$w")" "$X68_HOME/games/ch68.xdf"; keepdocs ch68 "$w"; }
+get_otoko() { a=$(fetch $RETRO/games/shooting/otoko/OTOK100I.LZH); w=$(unpack "$a") && [ -n "$w" ] || return 1; cp "$(firstimg "$w")" "$X68_HOME/games/otoko.xdf"; keepdocs otoko "$w"; }
 get_sion2() {
-	a=$(fetch $RETRO/games/shooting/sion2/OH10_4.LZH); w=$(unpack "$a"); cp "$(firstimg "$w")" "$X68_HOME/games/sion2_a.xdf"
-	a=$(fetch $RETRO/games/shooting/sion2/OH10_5.LZH); w=$(unpack "$a"); cp "$(firstimg "$w")" "$X68_HOME/games/sion2_b.xdf"
-	printf '%s\n%s\n' "$X68_HOME/games/sion2_a.xdf" "$X68_HOME/games/sion2_b.xdf" > "$X68_HOME/games/sion2.m3u"
+	a=$(fetch $RETRO/games/shooting/sion2/OH10_4.LZH); w=$(unpack "$a") && [ -n "$w" ] || return 1; cp "$(firstimg "$w")" "$X68_HOME/games/sion2_a.xdf"
+	a=$(fetch $RETRO/games/shooting/sion2/OH10_5.LZH); w=$(unpack "$a") && [ -n "$w" ] || return 1; cp "$(firstimg "$w")" "$X68_HOME/games/sion2_b.xdf"
+	# OH10_5 がゲームの FD（OH10_4 はソースの FD）。ゲームの FD から起動する
+	printf '%s\n%s\n' "$X68_HOME/games/sion2_b.xdf" "$X68_HOME/games/sion2_a.xdf" > "$X68_HOME/games/sion2.m3u"
 }
-get_sion4() { a=$(fetch $RETRO/games/shooting/sion4/OHXMAS21.LZH); w=$(unpack "$a"); cp "$(firstimg "$w")" "$X68_HOME/games/sion4.xdf"; }
+get_sion4() { a=$(fetch $RETRO/games/shooting/sion4/OHXMAS21.LZH); w=$(unpack "$a") && [ -n "$w" ] || return 1; cp "$(firstimg "$w")" "$X68_HOME/games/sion4.xdf"; }
 get_karatedo() {
-	a=$(fetch $RETRO/games/fighting/karatedo/karatedo.lzh); w=$(unpack "$a"); d=$(find "$w" -maxdepth 2 -type d -iname f6 | head -1)
+	a=$(fetch $RETRO/games/fighting/karatedo/karatedo.lzh); w=$(unpack "$a") && [ -n "$w" ] || return 1; d=$(find "$w" -maxdepth 2 -type d -iname f6 | head -1)
 	set --; for f in "$d"/*; do [ -f "$f" ] || continue
-		case "$(basename "$f" | tr a-z A-Z)" in CONFIG.SYS|AUTOEXEC.BAT) ;; *) set -- "$@" --add "\\$(basename "$f" | tr a-z A-Z)=$f";; esac; done
+		fn=$(basename "$f" | tr a-z A-Z)
+		case "$fn" in CONFIG.SYS|AUTOEXEC.BAT) ;; *) set -- "$@" --add "\\$fn=$f";; esac; done
 	$MKFD "$X68_HOME/games/karatedo.xdf" --base "$HUMAN" --sys --base-file '\SYS\FLOAT2.X' --base-file '\SYS\IOCS.X' \
 		--text '\CONFIG.SYS=FILES     = 30\nBUFFERS   = 20 1024\nLASTDRIVE = Z:\nDEVICE    = \SYS\FLOAT2.X\nDEVICE    = \SYS\IOCS.X\n' \
-		--text '\AUTOEXEC.BAT=ECHO OFF\nF6 -low\n' "$@" >/dev/null
+		--text '\AUTOEXEC.BAT=ECHO OFF\nF6 -low\n' "$@" >/dev/null || return 1
 	keepdocs karatedo "$d"
 }
 get_jong() {
@@ -65,20 +67,20 @@ get_jong() {
 		--text '\CONFIG.SYS=FILES     = 30\nBUFFERS   = 20 1024\nLASTDRIVE = Z:\nDEVICE    = \SYS\FLOAT2.X\n' \
 		--text '\AUTOEXEC.BAT=ECHO OFF\nJONG\n' \
 		--add "\\JONG.X=$w/jong.x" --add "\\JONG.MEM=$w/jong.mem" --add "\\JONG.FAC=$w/jong.fac" --add "\\PAI.PI=$w/pai.Pi" \
-		--dir "\\CONFIG=$w/CONFIG" >/dev/null
+		--dir "\\CONFIG=$w/CONFIG" >/dev/null || return 1
 	keepdocs jong "$w"
 }
 get_otoko_g7() {
 	[ -s "$X68_HOME/games/otoko.xdf" ] || get_otoko   # ZMUSIC.X などは FD 版から取る
 	a=$(fetch $RETRO/games/shooting/otoko/OTOKO_G7.LZH); w=$(unpack "$a")
 	t="$X68_HOME/dl/otoko_sys"; mkdir -p "$t"
-	for f in ZMUSIC.X HIOCS.X FLOAT2.X; do $MKFD --get "$X68_HOME/games/otoko.xdf" "\\SYS\\$f" "$t/$f"; done
-	set --; for f in "$w"/*; do n=$(basename "$f" | tr a-z A-Z)
-		if [ -d "$f" ]; then set -- "$@" --dir "\\OTOKO\\$n=$f"; else set -- "$@" --add "\\OTOKO\\$n=$f"; fi; done
+	for f in ZMUSIC.X HIOCS.X FLOAT2.X; do $MKFD --get "$X68_HOME/games/otoko.xdf" "\\SYS\\$f" "$t/$f" || return 1; done
+	set --; for f in "$w"/*; do fn=$(basename "$f" | tr a-z A-Z)
+		if [ -d "$f" ]; then set -- "$@" --dir "\\OTOKO\\$fn=$f"; else set -- "$@" --add "\\OTOKO\\$fn=$f"; fi; done
 	$MKFD "$X68_HOME/games/otoko_g7.xdf" --base "$HUMAN" --sys \
 		--add "\\SYS\\FLOAT2.X=$t/FLOAT2.X" --add "\\SYS\\HIOCS.X=$t/HIOCS.X" --add "\\SYS\\ZMUSIC.X=$t/ZMUSIC.X" \
 		--text '\CONFIG.SYS=FILES     = 20\nBUFFERS   = 99 1024\nLASTDRIVE = Z:\nDEVICE    = \SYS\FLOAT2.X\nDEVICE    = \SYS\HIOCS.X\n' \
-		--text '\AUTOEXEC.BAT=ECHO OFF\nPATH A:\;A:\SYS\nZMUSIC -M\nCD \OTOKO\nOTOKO\n' "$@" >/dev/null
+		--text '\AUTOEXEC.BAT=ECHO OFF\nPATH A:\;A:\SYS\nZMUSIC -M\nCD \OTOKO\nOTOKO\n' "$@" >/dev/null || return 1
 	keepdocs otoko_g7 "$w"
 }
 get_greversi() {
@@ -87,12 +89,12 @@ get_greversi() {
 }
 get_rc() { # get_rc [曲の置き場]
 	a=$(fetch $RETRO/sound/rc/rcsystem/rc3013.Lzh); w=$(unpack "$a")
-	b=$(fetch $RETRO/sound/rc/rcsystem/conv3013.Lzh); v=$(unpack "$b")
+	b=$(fetch $RETRO/sound/rc/rcsystem/conv3013.Lzh); v=$(unpack "$b") && [ -n "$v" ] || return 1
 	out="$X68_HOME/games/rcsystem.xdf"
 	set -- --add "\\RCD.X=$w/rcd.x" --add "\\RCP.X=$w/rcp.x" --add "\\RCC.X=$w/rcc.x" --add "\\MMS.X=$w/mms.x" --add "\\ITOR.X=$v/ItoR.x"
 	$MKFD "$out" --base "$HUMAN" --sys --base-file '\SYS\FLOAT2.X' \
 		--text '\CONFIG.SYS=FILES     = 30\nBUFFERS   = 20 1024\nLASTDRIVE = Z:\nDEVICE    = \SYS\FLOAT2.X\n' \
-		--text '\AUTOEXEC.BAT=ECHO OFF\nPATH A:\\nRCD\nMMS\n' "$@" >/dev/null
+		--text '\AUTOEXEC.BAT=ECHO OFF\nPATH A:\\nRCD\nMMS\n' "$@" >/dev/null || return 1
 	keepdocs rc "$w"; keepdocs rc "$v"
 	if [ -n "${SONGS:-}" ]; then
 		# 曲を入るだけ足す（入らなくなったら止める）
@@ -117,7 +119,7 @@ otoko      男弾（縦スクロールシューティング、FD 版）
 otoko_g7   男弾（新しい版、ZMUSIC で音楽あり）
 sion2      SION II（3D シューティング、2 枚組）
 sion4      SION IV（3D ポリゴンシューティング）
-karatedo   空手道（格闘、要ジョイスティック）
+karatedo   空手道（格闘、要ジョイスティック）※未対応: F6.X が同梱されていない A:\TOOL\PIC.R を要る
 jong       じょんぐ（麻雀、マウスで操作）
 rc         RC-System（MIDI 演奏）。x68-get rc <曲の置き場> で曲も入れる
 greversi   ごーじゃすリバーシ（未対応: HDD イメージが要る）
@@ -126,8 +128,10 @@ EOF
 	all) set -- $NAMES;;
 	rc) SONGS=${2:-}; get_rc; echo "rc: $X68_HOME/games/rcsystem.xdf"; exit 0;;
 esac
-for n in "$@"; do
-	case " $NAMES greversi " in *" $n "*) ;; *) die "知らない名前です: $n（x68-get list で一覧）";; esac
-	if "get_$n"; then echo "$n: できました"; fi
+rc_all=0
+for name in "$@"; do
+	case " $NAMES greversi " in *" $name "*) ;; *) die "知らない名前です: $name（x68-get list で一覧）";; esac
+	if "get_$name"; then echo "$name: できました"; else echo "$name: 失敗しました" >&2; rc_all=1; fi
 done
 echo "置き場: $X68_HOME/games（起動は x68 <名前>）"
+exit $rc_all
