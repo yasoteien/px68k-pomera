@@ -1,6 +1,6 @@
 # px68k-pomera: Pomera DM250 で動く X68000 エミュレータ
 
-キングジムのポメラ DM250（Rockchip RK3128、Debian 13）で、シャープ X68000 のソフトを動かすためのエミュレータです。uraraworks 氏の px68k-libretro（WebX68k のコア）を Pomera 向けに改変したものと、Pomera 専用のフロントエンド `px68k-pomera` を組み合わせています。
+キングジムのポメラ DM250（Rockchip RK3128、Debian 13）で、シャープ X68000 のソフトを動かすためのエミュレータです。uraraworks 氏の px68k-libretro（WebX68k のコア）をポメラ向けに最適化したコアと、Pomera 専用のフロントエンド `px68k-pomera` を組み合わせています。
 
 ## できること
 

@@ -25,7 +25,7 @@ Pomera DM250 で X68000 のソフトを動かすための説明書です。イ�
 
 | 部分 | ファイル | 役割 |
 |---|---|---|
-| コア | `px68k_libretro.so` | X68000 本体のエミュレーション。uraraworks 氏の px68k-libretro（WebX68k のコア）を改変したもの。CPU コアは C68K |
+| コア | `px68k_libretro.so` | X68000 本体のエミュレーション。uraraworks 氏の px68k-libretro（WebX68k のコア）をポメラ向けに最適化したもの。CPU コアは C68K |
 | フロントエンド | `px68k-pomera` | コアを読み込み、画面（SDL2 + KMSDRM + OpenGL ES 2、GPU は Mali400）・音（ALSA）・MIDI（ALSA rawmidi）・キーボード・パッド・マウスをつなぐ |
 | 起動スクリプト | `x68` | ソフトの名前を受け取り、FD イメージ・オーディオデバイス・HDD を決めて `px68k-pomera` を起動する |
 | ダウンロードスクリプト | `x68-get` | フリーソフトを配布元からダウンロードして FD イメージにする |

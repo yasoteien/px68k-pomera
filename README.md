@@ -1,6 +1,6 @@
 # px68k-pomera
 
-Pomera DM250（Debian 13）で動く X68000 エミュレータです。uraraworks 氏の [px68k-libretro](https://github.com/uraraworks/px68k-libretro)（WebX68k のコア）を Pomera 向けに改変したものと、Pomera 専用のフロントエンドで構成されています。
+Pomera DM250（Debian 13）で動く X68000 エミュレータです。uraraworks 氏の [px68k-libretro](https://github.com/uraraworks/px68k-libretro)（WebX68k のコア）をポメラ向けに最適化したコアと、Pomera 専用のフロントエンドで構成されています。
 
 - 概要・インストール・ライセンス: [pomera/README.md](pomera/README.md)
 - 取扱説明書: [pomera/MANUAL.md](pomera/MANUAL.md)
