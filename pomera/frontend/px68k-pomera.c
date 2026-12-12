@@ -1,14 +1,14 @@
 /*
- * px68k-pomera: Pomera DM250 で px68k-libretro（X68000 エミュレータのコア）を動かす起動用プログラム。
+ * px68k-pomera: Pomera DM250 で px68k-libretro（X68000 エミュレータコア）を動かすフロントエンド。
  *
- *  - 画面: SDL2（KMSDRM + GLES2 = Mali400）。液晶の周波数を X68000 の画面に合わせる（--sync-display）
- *  - 計算・描画・音・MIDI を別のスレッドに分け、CPU0（USB の割り込みが集中する）を避けて固定する
- *  - 音: ALSA へ直接（plughw）。MIDI: コアの MIDI ボード（CZ-6BM1）の出力を ALSA rawmidi へ、
- *    X68000 の中の時刻で並べ直して送る
- *  - 入力: keyd の仮想キーボードを独り占めにして読む。パッドは SDL の GameController
+ *  - 画面: SDL2（KMSDRM + GLES2 = Mali400）。液晶のリフレッシュレートを X68000 側に合わせる（--sync-display）
+ *  - コア実行・描画・音声・MIDI を別スレッドに分け、CPU0（USB 割り込みが集中する）以外に固定する
+ *  - 音声: ALSA 直接出力（plughw）。MIDI: コア側 MIDI ボード（CZ-6BM1）の出力を ALSA rawmidi へ、
+ *    ゲスト時刻順に並べ直して送信する
+ *  - 入力: keyd の仮想キーボードを排他取得して読む。パッドは SDL の GameController
  *
- * 遊ぶ時は --play（下の使い方を参照）。測る時の機能（--headless、X68PROF など）も残してある。
- * 詳しい理由と実測は、リポジトリの pomera/README.md を参照。
+ * 通常プレイ時は --play（後述の使い方を参照）。計測・プロファイル用機能（--headless、X68PROF など）も残してある。
+ * 設計理由と実測値は、リポジトリの pomera/README.md を参照。
  *
  * Copyright (C) 2026 yasoteien
  * This program is free software; you can redistribute it and/or modify it under the terms of the
@@ -28,7 +28,7 @@
 #include <signal.h>
 #include <ucontext.h>
 #include <sys/time.h>
-/* X68PROF=ファイル: 計算のスレッドの実行位置を 1ms ごとに記録する簡易の計測（perf の代わり） */
+/* X68PROF=ファイル: コアスレッドの実行位置（PC）を 1ms ごとに記録する簡易プロファイラ（perf の代わり） */
 #define PROF_MAX 400000
 static uintptr_t *prof_pc; static volatile long prof_n; static pthread_t prof_thread; static int prof_on;
 static void prof_sig(int sig, siginfo_t *si, void *uc)
@@ -47,14 +47,14 @@ static int opt_headless = 0, opt_vsync = 0;
 static volatile int shutdown_req = 0; /* X68000 のソフトが電源を切った（RETRO_ENVIRONMENT_SHUTDOWN） */
 static int opt_sync_display = 0; /* 液晶の周波数を X68000 の画面に合わせる */
 static double opt_seconds = 60.0;
-static int opt_pin = 0; /* --pin: 計算=CPU3、描画=CPU2、音=CPU1 に固定（CPU0 は USB の割り込み） */
+static int opt_pin = 0; /* --pin: コア実行=CPU3、描画=CPU2、音声=CPU1 に固定（CPU0 は USB の割り込み） */
 static const char *opt_ppm = NULL; /* --ppm で最後の画面を書き出す */
 
 static const void *last_fb; static unsigned last_w, last_h; static size_t last_pitch;
 static int fb_dirty;
 static long audio_frames;
 static retro_frame_time_callback_t ft_cb; static retro_usec_t ft_ref;
-/* コアが SET_SYSTEM_AV_INFO で知らせる今の 1 秒あたりのコマ数（画面モードで 61.46 / 55.46 と変わる） */
+/* コアが SET_SYSTEM_AV_INFO で通知する現在のフレームレート（FPS。画面モードで 61.46 / 55.46 と変わる） */
 static volatile double cur_fps; static double guest_acc_ms;
 
 static double now_ms(void) { struct timespec t; clock_gettime(CLOCK_MONOTONIC, &t); return t.tv_sec * 1e3 + t.tv_nsec / 1e6; }
@@ -72,14 +72,14 @@ static void core_log(enum retro_log_level lv, const char *fmt, ...)
 static const char *opt_midi = NULL;
 static const char *opt_midi_type = "GS";
 static snd_rawmidi_t *midi_out;
-static int midi_state_len, midi_state_cnt; /* 今のメッセージの長さと、受け取った数 */
+static int midi_state_len, midi_state_cnt; /* 現在のメッセージ長と受信済みバイト数 */
 static long midi_bytes, midi_dropped;
 static bool midi_in_enabled(void) { return false; }
 static bool midi_out_enabled(void) { return opt_midi != NULL; }
 static bool midi_read(uint8_t *b) { (void)b; return false; }
-/* 計算のスレッドを止めないよう、MIDI のバイトはリングに溜め、別のスレッドが音源へ書く */
+/* コアスレッドを止めないよう、MIDI バイトはリングバッファに積み、別スレッドから音源へ送信する */
 #define MIDI_RING 65536
-/* 各バイトに「X68000 の中の時刻」を付け、MIDI のスレッドは 実時間 = 開始時刻 + 中の時刻 + 遅れ で送る。
+/* 各バイトにゲスト時刻を付け、MIDI スレッドは 実時間 = 開始時刻 + ゲスト時刻 + 遅延 で送信する。
  * エミュレータが一時的に遅れても、遅れが opt_midi_latency 以内ならテンポは一定に保たれる。 */
 static uint8_t midi_ring[MIDI_RING];
 static double midi_ts[MIDI_RING];
@@ -88,7 +88,7 @@ static long midi_ring_overflow, midi_late, midi_stuck;
 static FILE *trace_fp; static double midi_late_max, midi_late_sum;
 static double opt_midi_latency = 500.0; /* ms */
 static double now_ms(void);
-extern double midi_guest_now(void); /* 中の時刻（ms）と開始時刻を返す。core_thread の側で定義 */
+extern double midi_guest_now(void); /* ゲスト時刻（ms）と開始時刻を返す。core_thread 側で定義 */
 extern double midi_t0(void);
 static void rt_self(int prio);
 static void *midi_thread(void *p)
@@ -106,7 +106,7 @@ static void *midi_thread(void *p)
       double ts = midi_ts[r % MIDI_RING];
       uint8_t buf[256]; size_t k = 0;
       while (r != w && k < sizeof buf && midi_ts[r % MIDI_RING] == ts) buf[k++] = midi_ring[r++ % MIDI_RING];
-      /* 待たずに書く。出口が詰まって 1 秒書けなければ捨てる（USB の MIDI 機器が固まっても全体を止めない） */
+      /* ノンブロッキングで書き込む。出力先が詰まって 1 秒書けなければ破棄する（USB の MIDI 機器が固まっても全体を止めない） */
       size_t o = 0; double t0w = now_ms();
       while (o < k) {
          ssize_t wr = snd_rawmidi_write(midi_out, buf + o, k - o);
@@ -131,7 +131,7 @@ static bool midi_write(uint8_t b, uint32_t delta)
       fprintf(stderr, "midi=%s type=%s\n", opt_midi, opt_midi_type);
       pthread_t t; pthread_create(&t, NULL, midi_thread, NULL); pthread_detach(t);
    }
-   /* コアは短いメッセージを常に 3 バイトで送る。2 バイトの物（Cx・Dx）の 3 バイト目を捨てる */
+   /* コアは短いメッセージを常に 3 バイトで送る。2 バイトメッセージ（Cx・Dx）の 3 バイト目を破棄する */
    if (b >= 0x80 && b < 0xf0) { midi_state_len = ((b & 0xf0) == 0xc0 || (b & 0xf0) == 0xd0) ? 2 : 3; midi_state_cnt = 1; }
    else if (b >= 0xf0 && b < 0xf8) { midi_state_len = 0; midi_state_cnt = 0; } /* SysEx など: そのまま通す */
    else if (b < 0x80 && midi_state_len) {
@@ -142,7 +142,7 @@ static bool midi_write(uint8_t b, uint32_t delta)
    midi_put(b);
    return true;
 }
-static bool midi_flush(void) { return true; } /* 送るのは MIDI のスレッドに任せる */
+static bool midi_flush(void) { return true; } /* 送信は MIDI スレッドに任せる */
 
 static bool env_cb(unsigned cmd, void *data)
 {
@@ -182,10 +182,10 @@ static bool env_cb(unsigned cmd, void *data)
       else if (!strcmp(v->key, "px68k_ramsize")) v->value = opt_ram;
       else if (!strcmp(v->key, "px68k_frameskip")) v->value = opt_fskip;
       else if (!strcmp(v->key, "px68k_pomera_hdd0")) v->value = opt_hdd;
-      else if (!strcmp(v->key, "px68k_adjust_frame_rates") && opt_sync_display) v->value = "disabled"; /* 丸めない本来の周波数（55.46・61.46）を使う */
-      /* MIDI ボード（CZ-6BM1）の模倣は、MIDI の出口が無くても常に「有り」にする。px68k は読み出しの
+      else if (!strcmp(v->key, "px68k_adjust_frame_rates") && opt_sync_display) v->value = "disabled"; /* 丸めなしのネイティブ周波数（55.46・61.46）を使う */
+      /* MIDI ボード（CZ-6BM1）のエミュレーションは、MIDI 出力先が無くても常に有効にする。px68k は読み出し時の
        * バスエラーを CPU に伝えないので、ボード無しだと ZMUSIC などが「有り」と誤って判断し、
-       * 送信の準備ができるのを永久に待って固まる（男弾・SION IV で確認）。出口が無ければ送った物は捨てる */
+       * 送信準備完了を永久に待って停止する（男弾・SION IV で確認）。出力先が無ければ送信データは破棄する */
       else if (!strcmp(v->key, "px68k_midi_output")) v->value = "enabled";
       else if (!strcmp(v->key, "px68k_midi_output_type")) v->value = opt_midi_type;
       return v->value != NULL;
@@ -194,13 +194,13 @@ static bool env_cb(unsigned cmd, void *data)
    }
 }
 
-/* --threaded: エミュレータは別スレッドで回し、コマはここへ写して描画側（main）が拾う */
+/* --threaded: エミュレータは別スレッドで回し、フレームはここへコピーして描画側（main）が受け取る */
 #include <pthread.h>
 static int opt_threaded = 0, opt_pace = 0, opt_copy_every = 1; static long vcount;
 static pthread_mutex_t fb_mx = PTHREAD_MUTEX_INITIALIZER;
 static uint16_t *fb_pend, *fb_show; static unsigned pend_w, pend_h; static int pend_new;
-static long frames_dropped; /* 描画側が拾う前に上書きされたコマ */
-/* --sync-display の時は待ち行列: 届いた絵を QN 枚までため、液晶の書き換えごとに 1 枚ずつ順に出す */
+static long frames_dropped; /* 描画側が取得する前に上書きされたフレーム */
+/* --sync-display の時はキュー: 届いたフレームを最大 QN 枚保持し、VSync ごとに 1 枚ずつ出力する */
 #define QN 4
 static uint16_t *qbuf[QN]; static unsigned qw_[QN], qh_[QN];
 static volatile unsigned long q_w, q_r; static long q_drops, q_repeats;
@@ -210,9 +210,9 @@ static void video_cb(const void *d, unsigned w, unsigned h, size_t pitch)
    if (!d) return;
    last_fb = d; last_w = w; last_h = h; last_pitch = pitch; fb_dirty = 1;
    if (opt_threaded) {
-      if (vcount++ % opt_copy_every) return; /* N コマに 1 回だけ写す */
+      if (vcount++ % opt_copy_every) return; /* N フレームに 1 回だけコピーする */
       if (opt_sync_display) {
-         if (q_w - q_r >= QN) { q_drops++; return; } /* 行列が満杯（描画が遅れている）: 捨てる */
+         if (q_w - q_r >= QN) { q_drops++; return; } /* キューが満杯（描画が遅れている）: 破棄する */
          int k = q_w % QN;
          if (!qbuf[k]) qbuf[k] = malloc(1024 * 1024 * 2);
          for (unsigned y = 0; y < h; y++) memcpy(qbuf[k] + y * w, (const uint8_t *)d + y * pitch, w * 2);
@@ -220,7 +220,7 @@ static void video_cb(const void *d, unsigned w, unsigned h, size_t pitch)
          return;
       }
       pthread_mutex_lock(&fb_mx);
-      if (pend_new) { frames_dropped++; pthread_mutex_unlock(&fb_mx); return; } /* 描画側がまだ拾っていなければ写さない */
+      if (pend_new) { frames_dropped++; pthread_mutex_unlock(&fb_mx); return; } /* 描画側が未取得ならコピーしない */
       for (unsigned y = 0; y < h; y++) memcpy(fb_pend + y * w, (const uint8_t *)d + y * pitch, w * 2);
       pend_w = w; pend_h = h;
       pend_new = 1;
@@ -230,7 +230,7 @@ static void video_cb(const void *d, unsigned w, unsigned h, size_t pitch)
 /* --audio DEV: エミュレータの音をリングバッファへ溜め、別スレッドで ALSA へ書く */
 #include <alsa/asoundlib.h>
 static const char *opt_audio = NULL;
-#define RING_FRAMES 65536 /* 2ch の 1 コマ単位。約 1.4 秒（48kHz） */
+#define RING_FRAMES 65536 /* 2ch で 1 フレーム単位。約 1.5 秒（44.1kHz） */
 static int16_t ring[RING_FRAMES * 2];
 static volatile unsigned long ring_w, ring_r; /* 書いた・読んだ累計のフレーム数 */
 static long ring_overflow, audio_starve, audio_xrun; static unsigned audio_rate;
@@ -255,7 +255,7 @@ static void rt_self(int prio)
 
 static void pin_self(int cpu)
 {
-   if (opt_pin && (cpu == 1 || cpu == 3)) rt_self(cpu == 1 ? 40 : 30); /* 音 40・計算 30。描画は普通のまま */
+   if (opt_pin && (cpu == 1 || cpu == 3)) rt_self(cpu == 1 ? 40 : 30); /* 音声 40・コア実行 30。描画は通常優先度のまま */
    if (!opt_pin) return;
    cpu_set_t set; CPU_ZERO(&set); CPU_SET(cpu, &set);
    pthread_setaffinity_np(pthread_self(), sizeof set, &set);
@@ -266,19 +266,19 @@ static void *audio_thread(void *p)
    (void)p; pin_self(1);
    snd_pcm_t *pcm;
    if (snd_pcm_open(&pcm, opt_audio, SND_PCM_STREAM_PLAYBACK, 0) < 0) { fprintf(stderr, "audio open failed: %s\n", opt_audio); return NULL; }
-   /* ALSA 側の溜めは 120ms を目安にする */
+   /* ALSA 側のバッファ量は 120ms を目安にする */
    if (snd_pcm_set_params(pcm, SND_PCM_FORMAT_S16_LE, SND_PCM_ACCESS_RW_INTERLEAVED, 2, audio_rate, 1, 120000) < 0) { fprintf(stderr, "audio params failed\n"); return NULL; }
-   enum { PER = 512, START = 4096, HIGH = 8192 }; /* 鳴らし始めは約 93ms、溜まりすぎの目安は約 186ms */
+   enum { PER = 512, START = 4096, HIGH = 8192 }; /* 再生開始しきい値は約 93ms、過剰バッファの目安は約 186ms */
    int16_t buf[(PER * 2) * 2];
    while (!audio_quit && ring_w - ring_r < START) usleep(1000);
    double last_rep = now_ms(); long dropped = 0, inserted = 0, prev_starve = 0;
-   while (!audio_quit && !core_done) { /* エミュレータが止まった後の空振りは数えない */
+   while (!audio_quit && !core_done) { /* エミュレータ停止後のアンダーランは数えない */
       unsigned long avail = ring_w - ring_r;
       if (avail < PER) {
-         /* 足りない: ALSA 側にまだ 1 周期以上残っていれば、無音を差し込まずに待つ */
+         /* バッファ不足: ALSA 側にまだ 1 ピリオド（period）以上残っていれば、無音を差し込まずに待つ */
          snd_pcm_sframes_t delay = 0;
          if (snd_pcm_delay(pcm, &delay) == 0 && delay > PER) { usleep(2000); continue; }
-         /* 本当に尽きる直前だけ、最後の音を保ったまま埋める（0 に落とすより音が割れにくい） */
+         /* 本当に尽きる直前だけ、最後のサンプル値を保持して埋める（0 埋めよりクリックノイズが出にくい） */
          audio_starve++;
          int16_t l = 0, r = 0;
          for (size_t i = 0; i < PER; i++) {
@@ -290,14 +290,13 @@ static void *audio_thread(void *p)
          if (w < 0) { audio_xrun++; snd_pcm_recover(pcm, (int)w, 1); }
          continue;
       }
-      /* 溜まりすぎ（コアが 1 秒に 20 サンプル強多めに出す分）: 1 周期あたり 1 フレームだけ読み飛ばす */
-      /* 溜まりすぎ: 目安を超えた量に応じて、1 周期で最大 1 周期分まで読み飛ばす（間引いて縮める） */
+      /* 溜まりすぎ: 目安を超えた量に応じて、1 ピリオドで最大 1 ピリオド分まで間引いて詰める */
       size_t take = PER;
       if (avail > HIGH) {
          size_t extra = (avail - HIGH) / 8; if (extra < 1) extra = 1; if (extra > PER) extra = PER;
          if (avail >= PER + extra) { take = PER + extra; dropped += extra; }
       }
-      for (size_t o = 0; o < PER; o++) { /* take 個から PER 個へ等間隔に拾う */
+      for (size_t o = 0; o < PER; o++) { /* take 個から PER 個へ等間隔に間引く */
          unsigned long k = (ring_r + (unsigned long)o * take / PER) % RING_FRAMES;
          buf[o * 2] = ring[k * 2]; buf[o * 2 + 1] = ring[k * 2 + 1];
       }
@@ -318,8 +317,8 @@ static void *audio_thread(void *p)
 static void audio1_cb(int16_t l, int16_t r) { audio_frames++; if (opt_audio) { int16_t s[2] = { l, r }; ring_push(s, 1); } }
 static size_t audiob_cb(const int16_t *d, size_t n) { audio_frames += n; if (opt_audio) ring_push(d, n); return n; }
 /* ---- 入力 ----
- * キーボード: keyd の仮想キーボード（evdev）を直接読み、EVIOCGRAB で独り占めにする
- *   （SDL 経由だと押したキーがログインの画面 agetty にも流れるため）。
+ * キーボード: keyd の仮想キーボード（evdev）を直接読み、EVIOCGRAB で排他取得する
+ *   （SDL 経由だと押したキーがログイン画面（agetty）にも流れるため）。
  * パッド: SDL の GameController。十字・左スティック・A/B/X/Y・START・BACK。 */
 #include <fcntl.h>
 #include <unistd.h>
@@ -388,7 +387,7 @@ static void input_pump(void)
       if (r) key_state[r] = ev.value ? 1 : 0;
       if (ev.code == KEY_ESC) esc_down_at = ev.value ? (ev.value == 1 ? now_ms() : esc_down_at) : 0;
    }
-   /* ESC を 2 秒押し続けたら終わる。パッドは SELECT と START を同時に 2 秒 */
+   /* ESC を 2 秒押し続けたら終了する。パッドは SELECT と START を同時に 2 秒 */
    if (esc_down_at > 0 && now_ms() - esc_down_at > 2000) want_quit = 1;
    {
       static double both_at;
@@ -411,7 +410,7 @@ static void pad_event(const SDL_Event *e)
       #define GB(btn, id) if (SDL_GameControllerGetButton(gc[p], btn)) b |= 1 << id
       GB(SDL_CONTROLLER_BUTTON_DPAD_UP, RETRO_DEVICE_ID_JOYPAD_UP); GB(SDL_CONTROLLER_BUTTON_DPAD_DOWN, RETRO_DEVICE_ID_JOYPAD_DOWN);
       GB(SDL_CONTROLLER_BUTTON_DPAD_LEFT, RETRO_DEVICE_ID_JOYPAD_LEFT); GB(SDL_CONTROLLER_BUTTON_DPAD_RIGHT, RETRO_DEVICE_ID_JOYPAD_RIGHT);
-      /* 任天堂の並び（右が A）に合わせて、右下 2 つを A・B にする */
+      /* 任天堂の並び（右が A）に合わせて、右側と下側のボタンを A・B に割り当てる */
       GB(SDL_CONTROLLER_BUTTON_B, RETRO_DEVICE_ID_JOYPAD_A); GB(SDL_CONTROLLER_BUTTON_A, RETRO_DEVICE_ID_JOYPAD_B);
       GB(SDL_CONTROLLER_BUTTON_Y, RETRO_DEVICE_ID_JOYPAD_X); GB(SDL_CONTROLLER_BUTTON_X, RETRO_DEVICE_ID_JOYPAD_Y);
       GB(SDL_CONTROLLER_BUTTON_START, RETRO_DEVICE_ID_JOYPAD_START); GB(SDL_CONTROLLER_BUTTON_BACK, RETRO_DEVICE_ID_JOYPAD_SELECT);
@@ -424,7 +423,7 @@ static void pad_event(const SDL_Event *e)
    }
 }
 
-/* マウス: 描画のスレッドが SDL の相対移動を足し込み、コアが入力を読む時（poll）に 1 コマ分をまとめて渡す */
+/* マウス: 描画スレッドが SDL の相対移動量を累積し、コアの poll 時に 1 フレーム分をまとめて渡す */
 static volatile int mouse_acc_x, mouse_acc_y, mouse_btn;
 static int mouse_fx, mouse_fy;
 static void mouse_event(const SDL_Event *e)
@@ -480,7 +479,7 @@ static int cmpd(const void *a, const void *b) { double x = *(const double *)a, y
 
 static void (*g_run)(void);
 static long core_frames, late_frames; static double max_behind_ms, core_t0;
-#define STATN 65536 /* 統計に使う最近のコマの数（これを超えたら古い分から上書き） */
+#define STATN 65536 /* 統計に使う直近のフレーム数（これを超えたら古い分から上書き） */
 struct core_arg { long nframes; double frame_ms; double *tcore; };
 
 static float (*core_vline_frac)(void); /* コアが走査線の位置を返す（無ければ 0） */
@@ -498,12 +497,12 @@ static void *core_thread(void *p)
    }
    core_t0 = now_ms();
    for (long i = 0; i < a->nframes && !core_done && !shutdown_req && guest_acc_ms < opt_seconds * 1000; i++) {
-      double fd = 1000.0 / cur_fps; /* このコマの実機での長さ */
+      double fd = 1000.0 / cur_fps; /* このフレームの実機相当時間 */
       if (opt_sync_display) {
-         /* 液晶の書き換えに合わせて歩む: 行列に 3 枚たまっていたら、描画側が 1 枚出すまで待つ */
+         /* 液晶の VSync に同期して進める: キューに 3 枚たまっていたら、描画側が 1 枚出すまで待つ */
          while (q_w - q_r >= 3 && !core_done) usleep(500);
       } else if (opt_pace) {
-         /* 実機と同じ歩み: i コマ目は t0 + i*frame_ms に始める。遅れていたら待たずに続ける */
+         /* 実機と同じペースで進める: i フレーム目は t0 + i*frame_ms に始める。遅れていたら待たずに続ける */
          double target = core_t0 + guest_acc_ms, n = now_ms();
          if (n < target) {
             struct timespec ts; double ms = target - n;
@@ -523,7 +522,7 @@ static void *core_thread(void *p)
       double tc = now_ms() - s;
       a->tcore[i % STATN] = tc;
       guest_acc_ms += fd;
-      { /* 5 秒ごとに計算の重さと遅れをログへ */
+      { /* 5 秒ごとに処理負荷と遅延をログへ */
          static double rep_t, sum, mx; static long cnt, late0;
          if (rep_t == 0) rep_t = now_ms();
          sum += tc; if (tc > mx) mx = tc; cnt++;
@@ -552,8 +551,8 @@ static void *core_thread(void *p)
    return NULL;
 }
 
-/* --sync-display: 液晶の表示の周波数を X68000 の画面（コアが知らせる 1 秒のコマ数）に合わせる。
- * VOP が作れる画素のクロックは飛び飛びなので、クロックは本来のままで縦（足りなければ横も）の総数を変える */
+/* --sync-display: 液晶のリフレッシュレートを X68000 側（コアが通知する FPS）に合わせる。
+ * VOP が作れるピクセルクロックは離散的なので、クロックは既定のままで垂直総ライン数（足りなければ水平総ドット数も）を変える */
 #include <SDL2/SDL_syswm.h>
 #include <xf86drm.h>
 #include <xf86drmMode.h>
@@ -595,7 +594,7 @@ static void sync_display(SDL_Renderer *ren, double hz)
    }
    if (fd < 0 || !crtc_id) return;
    drmModeModeInfo m;
-   if (!make_mode(&base, hz, &m)) { fprintf(stderr, "sync-display: %.2fHz は作れない\n", hz); return; }
+   if (!make_mode(&base, hz, &m)) { fprintf(stderr, "sync-display: %.2fHz のモードを生成できません\n", hz); return; }
    drmModeCrtc *crtc = drmModeGetCrtc(fd, crtc_id);
    if (!crtc) return;
    int r = drmModeSetCrtc(fd, crtc_id, crtc->buffer_id, 0, 0, &conn_id, 1, &m);
@@ -625,7 +624,7 @@ static int run_threaded(long nframes, double fps, SDL_Renderer *ren, double *tco
          unsigned long n = q_w - q_r;
          if (!started) { if (n < 2) { SDL_Delay(1); continue; } started = 1; } /* 2 枚たまってから出し始める */
          if (n > 0) { int k = q_r % QN; src = qbuf[k]; w = qw_[k]; h = qh_[k]; got = 1; }
-         else q_repeats++; /* 絵が足りない: 前の絵をもう一度出す */
+         else q_repeats++; /* フレーム不足: 前フレームを再描画する */
          double s0 = now_ms();
          if (got) {
             if ((int)w != tw || (int)h != th_) { if (tex) SDL_DestroyTexture(tex); tex = SDL_CreateTexture(ren, SDL_PIXELFORMAT_RGB565, SDL_TEXTUREACCESS_STREAMING, w, h); tw = w; th_ = h; }
@@ -635,7 +634,7 @@ static int run_threaded(long nframes, double fps, SDL_Renderer *ren, double *tco
          int ow, oh; SDL_GetRendererOutputSize(ren, &ow, &oh);
          int dw = ow, dh = ow * 3 / 4; if (dh > oh) { dh = oh; dw = oh * 4 / 3; }
          SDL_Rect dst = { (ow - dw) / 2, (oh - dh) / 2, dw, dh };
-         SDL_RenderClear(ren); if (tex) SDL_RenderCopy(ren, tex, NULL, &dst); SDL_RenderPresent(ren); /* vsync で液晶の書き換えを待つ */
+         SDL_RenderClear(ren); if (tex) SDL_RenderCopy(ren, tex, NULL, &dst); SDL_RenderPresent(ren); /* VSync で液晶の更新を待つ */
          tpres[presented % STATN] = now_ms() - s0;
          presented++;
          continue;
@@ -706,21 +705,21 @@ int main(int argc, char **argv)
    }
    if (!core || !disk) {
       fprintf(stderr,
-         "使い方: px68k-pomera --core px68k_libretro.so --disk <FD イメージ|.m3u> --sys <keropi の親> [指定...]\n"
-         "  --play              遊ぶ時の指定一式（別スレッド・液晶の周波数合わせ・CPU 固定・止めるまで動く）\n"
-         "  --cpu <MHz>         クロック（既定 10。台本 x68 の既定は 16）\n"
-         "  --audio <ALSA>      音の出口（例 plughw:UR22C,0）\n"
-         "  --midi <ALSA>       MIDI の出口（例 hw:1,0,2）  --midi-type <LA|GM|GS|XG>（既定 GS）\n"
-         "  --midi-latency <ms> MIDI を送るまでの遅れ（既定 500）\n"
+         "使い方: px68k-pomera --core px68k_libretro.so --disk <FD イメージ|.m3u> --sys <keropi の親ディレクトリ> [オプション...]\n"
+         "  --play              プレイ用オプション一式（スレッド分離・リフレッシュレート同期・CPU 固定・終了まで実行）\n"
+         "  --cpu <MHz>         クロック（既定 10。スクリプト x68 の既定は 16）\n"
+         "  --audio <ALSA>      音声出力先（例 plughw:UR22C,0）\n"
+         "  --midi <ALSA>       MIDI 出力先（例 hw:1,0,2）  --midi-type <LA|GM|GS|XG>（既定 GS）\n"
+         "  --midi-latency <ms> MIDI 送信のレイテンシ（既定 500）\n"
          "  --ram <1MB..12MB>   メモリ（既定 12MB）\n"
-         "  --hdd <HDD イメージ> SASI の HDD をつなぐ（起動は --disk の FD から。Human68k では C: になる）\n"
-         "  測る時: --headless --seconds <秒> --ppm <最後の画面> ／ 環境変数 X68PROF・X68TRACE・X68FRAMEHASH\n"
-         "  終わり方: ESC を 2 秒押し続ける・パッドの SELECT と START を同時に 2 秒・X68000 のソフトが電源を切る\n");
+         "  --hdd <HDD イメージ> SASI HDD を接続する（起動は --disk の FD から。Human68k では C: になる）\n"
+         "  計測用: --headless --seconds <秒> --ppm <出力.ppm> ／ 環境変数 X68PROF・X68TRACE・X68FRAMEHASH\n"
+         "  終了方法: ESC を 2 秒長押し／パッドの SELECT と START を 2 秒同時押し／X68000 ソフト側からの電源断\n");
       return 2;
    }
 
    /* コアは RTC のレジスタを読むたびに localtime() を呼ぶ。TZ が無いと glibc は毎回 /etc/localtime を stat する
-    * （RCP のパネル表示で 1 コマに約 290 回）。TZ を決めておけば読み直さない */
+    * （RCP のパネル表示で 1 フレームあたり約 290 回）。TZ を設定しておけば読み直さない */
    if (!getenv("TZ")) setenv("TZ", ":/etc/localtime", 1);
    tzset();
    void *h = dlopen(core, RTLD_NOW);
@@ -761,7 +760,7 @@ int main(int argc, char **argv)
       fprintf(stderr, "video=%s display=%dx%d@%d renderer=%s GL_RENDERER=%s vsync=%d\n", SDL_GetCurrentVideoDriver(), dm.w, dm.h, dm.refresh_rate,
               ri.name, glGetString ? (const char *)glGetString(0x1F01) : "?", opt_vsync);
       SDL_ShowCursor(SDL_DISABLE);
-      SDL_SetRelativeMouseMode(SDL_TRUE); /* マウスは動いた量で X68000 のマウスへ渡す */
+      SDL_SetRelativeMouseMode(SDL_TRUE); /* マウスは相対移動量として X68000 側へ渡す */
       kbd_open();
    }
 
@@ -780,7 +779,7 @@ int main(int argc, char **argv)
    for (; done < nframes && !quit && !shutdown_req && guest_acc_ms < opt_seconds * 1000; done++) {
       double fd = 1000.0 / cur_fps;
       double a = now_ms();
-      if (ft_cb) ft_cb(ft_ref); /* 1 コマ分の時間を渡す（RetroArch の固定の歩みと同じ） */
+      if (ft_cb) ft_cb(ft_ref); /* 1 フレーム分の時間を渡す（RetroArch の固定フレームステップと同じ） */
       retro_run();
       double b = now_ms();
       if (!opt_headless) {
@@ -805,7 +804,7 @@ int main(int argc, char **argv)
       }
       double c = now_ms();
       tcore[done % STATN] = b - a; tpres[done % STATN] = c - b; guest_acc_ms += fd;
-      { /* X68FRAMEHASH=ファイル: 各コマの絵を 8×4 の区画に分けた要約を書く（ちらつきの切り分け用） */
+      { /* X68FRAMEHASH=ファイル: 各フレームを 8×4 ブロックに分けたハッシュ値を出力する（ちらつきの切り分け用） */
          static FILE *fh; static int init;
          if (!init) { init = 1; if (getenv("X68FRAMEHASH")) fh = fopen(getenv("X68FRAMEHASH"), "w"); }
          if (fh && last_fb) {

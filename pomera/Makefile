@@ -1,6 +1,6 @@
-# Pomera DM250 用の px68k（X68000 エミュレータ）を組んでインストールする
+# Pomera DM250 用の px68k（X68000 エミュレータ）をビルドしてインストールする
 #
-#   Pomera の上で:  make && sudo make install
+#   Pomera 上で:  make && sudo make install
 #   クロスコンパイル: make CROSS=arm-linux-gnueabihf- SYSROOT_LIB=/usr/lib/arm-linux-gnueabihf
 #   インストール先を変える: make install PREFIX=/usr/local DESTDIR=...
 #

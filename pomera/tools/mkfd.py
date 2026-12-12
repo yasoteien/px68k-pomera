@@ -1,20 +1,20 @@
 #!/usr/bin/env python3
 # mkfd.py: Human68k の起動用 FD イメージ（2HD・1232KB・XDF 形式）を作る。
 #
-#   mkfd.py <出力.xdf> --base human302.xdf [指定...]
-#     --sys                 ベースから HUMAN.SYS・COMMAND.X を写す（起動に必要。ほかより先に置く）
-#     --base-file <ベースのパス>[=<A:のパス>]  ベースのファイルを写す（例 \SYS\FLOAT2.X=\FLOAT2.X）
-#     --add <A:のパス>=<ファイル>  手元のファイルを置く（例 \RCP.X=./rcp.x）
-#     --dir <A:のパス>=<ディレクトリ>  手元のディレクトリを中身ごと置く
-#     --text <A:のパス>=<文>   文を置く（\n で改行、CR LF にして書く。CONFIG.SYS など）
-#   mkfd.py --list <イメージ> [<A:のパス>]   中身を一覧する
+#   mkfd.py <出力.xdf> --base human302.xdf [オプション...]
+#     --sys                 ベースから HUMAN.SYS・COMMAND.X をコピーする（起動に必要。ほかより先に置く）
+#     --base-file <ベースのパス>[=<A:のパス>]  ベースのファイルをコピーする（例 \SYS\FLOAT2.X=\FLOAT2.X）
+#     --add <A:のパス>=<ファイル>  ローカルのファイルを追加する（例 \RCP.X=./rcp.x）
+#     --dir <A:のパス>=<ディレクトリ>  ローカルのディレクトリを中身ごと追加する
+#     --text <A:のパス>=<テキスト>   テキストファイルを書き込む（\n で改行、CR LF にして書く。CONFIG.SYS など）
+#   mkfd.py --list <イメージ> [<A:のパス>]   ファイル一覧を表示する
 #   mkfd.py --get <イメージ> <A:のパス> <出力>  1 ファイル取り出す
-#   mkfd.py --append <イメージ> <A:のパス>=<ファイル>...  できている FD・HDD に足す
-#   mkfd.py --add-poweroff <イメージ> <POWEROFF.R>  ソフトを終えたら電源を切る（AUTOEXEC.BAT の最後に足す）
-#   mkfd.py --hdd <出力.hdf> [--add・--dir・--text ...]  40MB の SASI の HDD を作る（データ用。起動は FD から）
+#   mkfd.py --append <イメージ> <A:のパス>=<ファイル>...  既存の FD・HDD イメージに追加する
+#   mkfd.py --add-poweroff <イメージ> <POWEROFF.R>  ソフト終了時に電源を切る（AUTOEXEC.BAT の末尾に追加する）
+#   mkfd.py --hdd <出力.hdf> [--add・--dir・--text ...]  40MB の SASI HDD イメージを作る（データ用。起動は FD から）
 #
-# ブートセクタ（IPL と BPB）はベースの物を写す。HUMAN.SYS は IPL が読めるよう先頭に連続で置く。
-# ファイル名は Human68k の形（基本名 18 文字・拡張子 3 文字まで）。
+# ブートセクタ（IPL と BPB）はベースからコピーする。HUMAN.SYS は IPL が読めるよう先頭に連続で置く。
+# ファイル名は Human68k 形式（基本名 18 文字・拡張子 3 文字まで）。
 #
 # Copyright (C) 2026 yasoteien. GPL-2.0（リポジトリの COPYING）。
 import os
@@ -24,7 +24,7 @@ import time
 
 SEC = 1024          # 2HD の 1 セクタ
 TOTAL = 1232        # 総セクタ数
-FAT_SEC = 1         # FAT の始まり（ブートセクタの次）
+FAT_SEC = 1         # FAT の開始セクタ（ブートセクタの次）
 FAT_LEN = 2         # FAT 1 つのセクタ数
 NFATS = 2
 ROOT_SEC = FAT_SEC + FAT_LEN * NFATS   # 5
@@ -82,7 +82,7 @@ class Fd:
         return out
 
     def alloc(self, n):
-        """連続した n クラスタを取る（HUMAN.SYS を IPL が読めるよう、先頭から詰める）"""
+        """連続した n クラスタを確保する（HUMAN.SYS を IPL が読めるよう、先頭から詰める）"""
         run = 0
         for c in range(2, self.nclus):
             run = run + 1 if self.fat_get(c) == 0 else 0
@@ -91,14 +91,14 @@ class Fd:
                 for i in range(n):
                     self.fat_set(first + i, first + i + 1 if i < n - 1 else self.eoc)
                 return first
-        raise SystemExit("FD の空きが足りません")
+        raise SystemExit("イメージの空き容量が不足しています")
 
     def cl_off(self, c):
         return self.base_off + (self.data_sec + c - 2) * self.sec
 
     # ---- ディレクトリ ----
     def dir_slots(self, dcl):
-        """ディレクトリの 32 バイトの枠の位置の一覧（dcl=0 はルート）"""
+        """32 バイトのディレクトリエントリのオフセット一覧（dcl=0 はルート）"""
         if dcl == 0:
             base = self.base_off + self.root_sec * self.sec
             return [base + i * 32 for i in range(self.root_ent)]
@@ -117,7 +117,7 @@ class Fd:
                    struct.unpack("<I", e[28:32])[0], off)
 
     def lookup(self, path):
-        """\\A\\B.X → (親のクラスタ, 名前, 見つかった枠 or None)"""
+        """\\A\\B.X → (親のクラスタ, 名前, 見つかったエントリ or None)"""
         parts = [p for p in path.replace("/", "\\").split("\\") if p]
         dcl = 0
         for i, p in enumerate(parts):
@@ -146,8 +146,8 @@ class Fd:
             if self.d[off] in (0, 0xe5):
                 return off
         if dcl == 0:
-            raise SystemExit(f"ルートディレクトリがいっぱいです（{self.root_ent} 個まで）")
-        # サブディレクトリは、空いているクラスタを 1 つ継ぎ足して広げる
+            raise SystemExit(f"ルートディレクトリが満杯です（{self.root_ent} 個まで）")
+        # サブディレクトリは、空きクラスタを 1 つ追加割り当てして拡張する
         last = self.chain(dcl)[-1]
         for c in range(2, self.nclus):
             if self.fat_get(c) == 0:
@@ -159,11 +159,11 @@ class Fd:
 
     @staticmethod
     def _name(name):
-        """Human68k の名前: 基本名 18 文字まで（8 文字を超えた分は予備の 10 バイト name2 へ）・拡張子 3 文字まで"""
+        """Human68k のファイル名: 基本名 18 文字まで（8 文字を超えた分は予備の 10 バイト name2 へ）・拡張子 3 文字まで"""
         base, _, ext = name.upper().rpartition(".") if "." in name else (name.upper(), "", "")
         b = base.encode("cp932"); x = ext.encode("cp932")
         if not b or len(b) > 18 or len(x) > 3:
-            raise SystemExit(f"Human68k の名前（基本名 18・拡張子 3 文字まで）に収まりません: {name}")
+            raise SystemExit(f"Human68k のファイル名（基本名 18・拡張子 3 文字まで）に収まりません: {name}")
         return b[:8].ljust(8, b" ") + x.ljust(3, b" "), b[8:18].ljust(10, b"\0")
 
     def _put_entry(self, dcl, name, attr, cl, size):
@@ -177,11 +177,11 @@ class Fd:
 
     def write(self, path, data):
         parts = [p for p in path.replace("/", "\\").split("\\") if p]
-        for k in range(1, len(parts)):  # 親のディレクトリが無ければ作る
+        for k in range(1, len(parts)):  # 親ディレクトリが無ければ作る
             self.mkdir("\\" + "\\".join(parts[:k]))
         dcl, name, hit = self.lookup(path)
         if hit:
-            raise SystemExit(f"同じ名前がもうあります: {path}")
+            raise SystemExit(f"同名ファイルが既に存在します: {path}")
         n = max(1, -(-len(data) // self.sec))
         c = self.alloc(n) if data else 0
         for i in range(n if data else 0):
@@ -209,7 +209,7 @@ class Fd:
         return sum(1 for c in range(2, self.nclus) if self.fat_get(c) == 0) * self.sec
 
     def delete(self, path):
-        """ファイルを消す（無ければ何もしない）"""
+        """ファイルを削除する（無ければ何もしない）"""
         _, _, hit = self.lookup(path)
         if not hit:
             return False
@@ -220,9 +220,9 @@ class Fd:
         return True
 
 
-# ---- SASI の HDD（WebX68k の fat.ts の createFormattedHdd と同じ形）----
-H_BLOCK = 256                 # パーティションの表の単位
-H_PART_BLOCK = 8              # パーティションの始まり（ブロック）
+# ---- SASI の HDD（WebX68k の fat.ts（createFormattedHdd）と同一形式）----
+H_BLOCK = 256                 # パーティションテーブルのブロック単位
+H_PART_BLOCK = 8              # パーティション開始位置（ブロック単位）
 H_SEC = 1024
 H_TOTAL = 40960               # 40MB
 H_ROOT_ENT = 512
@@ -230,7 +230,7 @@ H_SPF = -(-((H_TOTAL + 2) * 2) // H_SEC)
 
 
 class Hdd(Fd):
-    """Human68k の SASI の HDD。FD から Human68k を起動して、データのドライブとして使う（IPL は持たない）"""
+    """Human68k 用 SASI HDD。FD から Human68k を起動して、データドライブとして使う（IPL は持たない）"""
     sec, base_off, fat_sec, fat_len, nfats = H_SEC, H_PART_BLOCK * H_BLOCK, 1, H_SPF, 2
     root_sec, root_ent = 1 + 2 * H_SPF, H_ROOT_ENT
     data_sec = 1 + 2 * H_SPF + H_ROOT_ENT * 32 // H_SEC
@@ -240,7 +240,7 @@ class Hdd(Fd):
     def __init__(self, data):
         self.d = bytearray(data)
         if self.d[0x400:0x404] != b"X68K":
-            raise SystemExit("Human68k の SASI の HDD イメージではありません")
+            raise SystemExit("Human68k 用 SASI HDD イメージではありません")
 
     @classmethod
     def blank(cls):
@@ -248,7 +248,7 @@ class Hdd(Fd):
         img[0x400:0x404] = b"X68K"
         img[0x404:0x408] = struct.pack(">I", len(img) // H_BLOCK)
         e = 0x410
-        img[e:e + 8] = b"Human68k"                         # この名前でないと Human68k が見つけない
+        img[e:e + 8] = b"Human68k"                         # この名前でないと Human68k が認識しない
         start = H_PART_BLOCK
         img[e + 9:e + 12] = start.to_bytes(3, "big")
         img[e + 12:e + 16] = struct.pack(">I", H_TOTAL * H_SEC // H_BLOCK)
@@ -277,7 +277,7 @@ def open_vol(data):
 def blank_from(base):
     fd = Fd(bytes(TOTAL * SEC))
     fd.d[0:SEC] = base.d[0:SEC]                       # IPL と BPB
-    for f in range(NFATS):                            # FAT の頭（メディアバイト）
+    for f in range(NFATS):                            # FAT の先頭（メディアバイト）
         off = (FAT_SEC + f * FAT_LEN) * SEC
         fd.d[off:off + 3] = base.d[off:off + 3]
     return fd
@@ -296,7 +296,7 @@ def add_tree(fd, dst, src):
 
 def main(argv):
     if len(argv) >= 2 and argv[1] == "--append":
-        # mkfd.py --append <イメージ> <A:のパス>=<ファイル>...  できている FD に足す（入らなければ何も書かずに失敗）
+        # mkfd.py --append <イメージ> <A:のパス>=<ファイル>...  既存の FD・HDD イメージに追加する（容量不足時は書き込まずに終了）
         img = argv[2]
         fd = open_vol(open(img, "rb").read())
         for v in argv[3:]:
@@ -316,7 +316,7 @@ def main(argv):
         fd.write("\\POWEROFF.R", open(argv[3], "rb").read())
         _, _, hit = fd.lookup("\\AUTOEXEC.BAT")
         old = fd.read("\\AUTOEXEC.BAT") if hit else b""
-        old = old.split(b"\x1a")[0]                      # 終わりの印（^Z）より後は捨てる
+        old = old.split(b"\x1a")[0]                      # EOF マーカー（^Z）より後は捨てる
         if b"POWEROFF" not in old.upper():
             if old and not old.endswith(b"\n"):
                 old += b"\r\n"                          # 最後の行に改行が無い時は足す
@@ -324,10 +324,10 @@ def main(argv):
             fd.write("\\AUTOEXEC.BAT", old + b"A:\\POWEROFF.R\r\n")
         with open(img, "wb") as f:
             f.write(fd.d)
-        print(f"{img}: 電源断を足しました（空き {fd.free_bytes()} バイト）")
+        print(f"{img}: 自動電源断（POWEROFF.R）を追加しました（空き {fd.free_bytes()} バイト）")
         return
     if len(argv) >= 2 and argv[1] == "--get":
-        # mkfd.py --get <イメージ> <A:のパス> <出力のファイル>
+        # mkfd.py --get <イメージ> <A:のパス> <出力ファイル>
         fd = open_vol(open(argv[2], "rb").read())
         with open(argv[4], "wb") as f:
             f.write(fd.read(argv[3]))
@@ -341,7 +341,7 @@ def main(argv):
         print(f"空き {fd.free_bytes()} バイト")
         return
     if len(argv) >= 3 and argv[1] == "--hdd":
-        # mkfd.py --hdd <出力.hdf> [--add・--dir・--text ...]  40MB の SASI の HDD を作る
+        # mkfd.py --hdd <出力.hdf> [--add・--dir・--text ...]  40MB の SASI HDD イメージを作る
         out = argv[2]
         fd = Hdd.blank()
         args = argv[3:]
@@ -358,7 +358,7 @@ def main(argv):
             elif a == "--text":
                 fd.write(dst, src.replace("\\n", "\n").replace("\n", "\r\n").encode("cp932"))
             else:
-                raise SystemExit(f"知らない指定です: {a}")
+                raise SystemExit(f"不明なオプションです: {a}")
         with open(out, "wb") as f:
             f.write(fd.d)
         print(f"{out}: 空き {fd.free_bytes()} バイト")
@@ -383,7 +383,7 @@ def main(argv):
             i += 1
             continue
         if a not in ("--base-file", "--add", "--dir", "--text"):
-            raise SystemExit(f"知らない指定です: {a}")
+            raise SystemExit(f"不明なオプションです: {a}")
         v = args[i + 1]
         i += 2
         if a == "--base-file":

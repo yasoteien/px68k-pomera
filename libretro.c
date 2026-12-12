@@ -1461,8 +1461,8 @@ static void update_variables(int running)
    }
 
 #ifdef PX68K_POMERA
-   /* Pomera 用のフロントエンドは、SASI の HDD0 の場所をこの値で渡す（FD から起動して HDD をつなぐため。
-    * コマンドラインは FD と HDD を同時に受け取れず、設定ファイルの HDD0 はこの値より先に読まれる） */
+   /* Pomera 用のフロントエンドは、SASI HDD0 のパスをこのオプションで渡す（FD から起動して HDD を接続するため。
+    * コマンドラインは FD と HDD を同時に受け取れず、設定ファイルの HDD0 はこのオプションより先に読まれる） */
    var.key    = "px68k_pomera_hdd0";
    var.value  = NULL;
    if (environ_cb(RETRO_ENVIRONMENT_GET_VARIABLE, &var) && var.value && var.value[0])
@@ -2548,7 +2548,7 @@ void retro_run(void)
       soundbuf_size                           = current_soundbuf_size();
    }
 
-   /* X68000 のソフトが電源を切ったら、フロントエンドへ終了を知らせる */
+   /* X68000 のソフトが電源を切ったら、フロントエンドへ終了を通知する */
    if (SysPort_PowerOffRequested)
    {
       SysPort_PowerOffRequested = 0;
@@ -2686,6 +2686,6 @@ void retro_run(void)
    video_cb(videoBuffer, retrow, retroh, retro_pitch << 1);
 }
 
-/* フロントエンド用: 今のフレームの中で何割まで進んだか（走査線の位置）。
- * MIDI など、フレームの途中で出た出力に 1 フレームより細かい時刻を付けるために使う。 */
+/* フロントエンド用: 現在フレーム内の進行率（走査線位置）。
+ * MIDI など、フレーム途中で発生した出力に 1 フレームより細かいタイムスタンプを付与するために使う。 */
 float px68k_vline_frac(void) { return VLINE_TOTAL ? (float)vline / (float)VLINE_TOTAL : 0.0f; }

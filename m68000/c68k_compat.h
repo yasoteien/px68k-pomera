@@ -1,4 +1,4 @@
-/* C68K で組むための変換（Musashi 専用の呼び出しを m68000_get_reg/set_reg へ寄せる）。
+/* C68K ビルド用の互換定義（Musashi 専用の呼び出しを m68000_get_reg/set_reg へ変換する）。
  * Makefile.common が C68K=1 の時に -include する。
  * px68k-libretro（uraraworks 版）は Musashi 前提の呼び出しを x68k/ と libretro.c に持つため。 */
 #ifndef C68K_COMPAT_H

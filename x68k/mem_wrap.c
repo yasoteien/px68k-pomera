@@ -738,20 +738,20 @@ static void wm_buserr(uint32_t addr, uint8_t val)
 static void wm_cnt(uint32_t addr, uint8_t val)
 {
 	addr &= 0x00ffffff;
-#ifndef PX68K_NO_WEBX68K_HOOKS /* Pomera: WebX68k の監視は使わない */
+#ifndef PX68K_NO_WEBX68K_HOOKS /* Pomera: WebX68k のフックは無効化する */
 	if (webx68k_trace_enabled)
 		webx68k_trace_record(m68000_get_reg(M68K_PC));
 #endif
 	/* 既定(両方無効)では m68000_get_reg() すら呼ばない。ここは全メモリ
 	 * アクセスが通るため、無効時に関数呼び出しを増やすとエミュレータの
 	 * 速度そのものが変わり、既存の計測値と条件が揃わなくなる。 */
-#ifndef PX68K_NO_WEBX68K_HOOKS /* Pomera: WebX68k の監視は使わない */
+#ifndef PX68K_NO_WEBX68K_HOOKS /* Pomera: WebX68k のメモリアクセス監視フックは無効化する */
 	if (webx68k_drv_hook_strategy >= 0 || webx68k_drv_hook_interrupt >= 0)
 		webx68k_drv_hook_check(m68000_get_reg(M68K_PC));
 #endif
 	if (addr < 0x00c00000) /* Use RAM upto 12MB */
 	{
-#ifndef PX68K_NO_WEBX68K_HOOKS /* Pomera: WebX68k の監視は使わない */
+#ifndef PX68K_NO_WEBX68K_HOOKS /* Pomera: WebX68k のメモリアクセス監視フックは無効化する */
 		webx68k_ram_watch_check(addr, val);
 #endif
 		ram_poke_raw(addr, val);
@@ -790,19 +790,19 @@ static uint8_t rm_main(uint32_t addr)
 	else
 		v = MemReadTable[(addr >> 13) & 0xff](addr);
 
-#ifndef PX68K_NO_WEBX68K_HOOKS /* Pomera: WebX68k の監視は使わない */
+#ifndef PX68K_NO_WEBX68K_HOOKS /* Pomera: WebX68k のメモリアクセス監視フックは無効化する */
 	if (webx68k_trace_enabled)
 		webx68k_trace_record(m68000_get_reg(M68K_PC));
 #endif
 	/* 既定(両方無効)では m68000_get_reg() すら呼ばない。ここは全メモリ
 	 * アクセスが通るため、無効時に関数呼び出しを増やすとエミュレータの
 	 * 速度そのものが変わり、既存の計測値と条件が揃わなくなる。 */
-#ifndef PX68K_NO_WEBX68K_HOOKS /* Pomera: WebX68k の監視は使わない */
+#ifndef PX68K_NO_WEBX68K_HOOKS /* Pomera: WebX68k のメモリアクセス監視フックは無効化する */
 	if (webx68k_drv_hook_strategy >= 0 || webx68k_drv_hook_interrupt >= 0)
 		webx68k_drv_hook_check(m68000_get_reg(M68K_PC));
 #endif
 
-#ifndef PX68K_NO_WEBX68K_HOOKS /* Pomera: WebX68k の監視は使わない */
+#ifndef PX68K_NO_WEBX68K_HOOKS /* Pomera: WebX68k のメモリアクセス監視フックは無効化する */
 	if (webx68k_mem_read_watch_lo <= webx68k_mem_read_watch_hi)
 		webx68k_mem_read_watch_check(addr, v);
 #endif

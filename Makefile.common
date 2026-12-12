@@ -20,7 +20,7 @@ SOURCES_S 		+= \
 else
 ifeq ($(C68K),1)
 FLAGS 			+= -DHAVE_C68K -DC68K_NO_JUMP_TABLE
-# x68k/ と libretro.c の Musashi 専用の呼び出し（m68k_get_reg など）を C68K 側へ寄せる
+# x68k/ と libretro.c にある Musashi 専用呼び出し（m68k_get_reg など）を C68K 向けに変換する
 CFLAGS 			+= -include $(CORE_DIR)/m68000/c68k_compat.h
 SOURCES_C 		+= \
 				$(CORE_DIR)/m68000/c68k/c68k.c \
@@ -34,7 +34,7 @@ SOURCES_C 		+= \
 endif
 endif
 
-# WebX68k（emscripten）以外では、WebX68k の JS 側が持つ関数の代わりを入れる
+# WebX68k（emscripten）以外では、WebX68k の JS 側が持つ関数のスタブを入れる
 ifneq ($(platform), emscripten)
 SOURCES_C 		+= $(CORE_DIR)/libretro/webx68k_native.c
 endif

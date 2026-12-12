@@ -1,9 +1,9 @@
 /*
- * drmhz: Pomera の液晶の表示の周波数を読む・変える小さな道具。
- *   drmhz info          … 接続されている画面・今のモード・モードの一覧を出す
- *   drmhz set <Hz>      … 今のモードの縦・横の総数はそのままで、画素のクロックだけを変えて <Hz> にする
- *   drmhz reset         … 液晶の本来のモード（一覧の先頭、通常 60Hz）に戻す
- * 画面の中身（コンソールの絵）はそのまま、表示の周波数だけを変える。
+ * drmhz: Pomera 液晶のリフレッシュレートを取得・変更するツール。
+ *   drmhz info          … 接続されている画面・現在のモード・モード一覧を表示する
+ *   drmhz set <Hz>      … ピクセルクロックは維持し、垂直総ライン数（vtotal。足りなければ htotal）を調整して <Hz> にする
+ *   drmhz reset         … 液晶の既定モード（一覧の先頭、通常 60Hz）に戻す
+ * 表示内容（コンソール画面）はそのままに、リフレッシュレートだけを変える。
  */
 #include <stdio.h>
 #include <stdlib.h>
@@ -43,14 +43,14 @@ int main(int argc, char **argv)
             drmModeModeInfo mode = !strcmp(cmd, "reset") ? c->modes[0] : crtc->mode;
             if (!strcmp(cmd, "set")) {
                double hz = argc > 2 ? atof(argv[2]) : 60.0;
-               /* 本来のモードの総数を基準に、クロックだけを変える */
+               /* 既定モードを基準にする */
                mode = c->modes[0];
-               /* 画素のクロックは本来のまま（VOP が作れるクロックは飛び飛びのため）、縦の総数で周波数を合わせる。
-                * 縦の総数が足りない（周波数を上げる）時は、横の総数を縮める */
+               /* ピクセルクロックは既定のまま（VOP が生成できるクロックは離散的なため）、垂直総ライン数（vtotal）でリフレッシュレートを合わせる。
+                * vtotal が下限に達する（周波数を上げる）時は htotal を縮める */
                int vt = (int)(mode.clock * 1000.0 / (mode.htotal * hz) + 0.5);
-               int vmin = mode.vdisplay + (mode.vtotal - mode.vsync_start) + 3; /* 前のポーチは最低 3 行 */
+               int vmin = mode.vdisplay + (mode.vtotal - mode.vsync_start) + 3; /* フロントポーチは最低 3 ライン */
                if (vt >= vmin) {
-                  int back = mode.vtotal - mode.vsync_start; /* 同期の幅と後ろのポーチは変えない */
+                  int back = mode.vtotal - mode.vsync_start; /* 同期パルス幅とバックポーチは変えない */
                   mode.vtotal = vt; mode.vsync_start = vt - back; mode.vsync_end = mode.vsync_start + (c->modes[0].vsync_end - c->modes[0].vsync_start);
                } else {
                   int ht = (int)(mode.clock * 1000.0 / (mode.vtotal * hz) + 0.5);
@@ -67,7 +67,7 @@ int main(int argc, char **argv)
             if (after) { show("after", &after->mode); drmModeFreeCrtc(after); }
          }
          if (!strcmp(cmd, "measure") || !strcmp(cmd, "set") || !strcmp(cmd, "reset")) {
-            /* 垂直同期を 3 秒数えて、実際の表示の周波数を測る */
+            /* 垂直同期を 3 秒間数えて、リフレッシュレートを実測する */
             drmVBlank vb; memset(&vb, 0, sizeof vb);
             vb.request.type = DRM_VBLANK_RELATIVE; vb.request.sequence = 1;
             if (drmWaitVBlank(fd, &vb) == 0) {

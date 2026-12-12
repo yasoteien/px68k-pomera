@@ -71,7 +71,7 @@ ifneq (,$(findstring unix,$(platform)))
 
 # Pomera DM250（Rockchip RK3128、Cortex-A7、armhf）
 #   make -f Makefile.libretro platform=pomera CC=arm-linux-gnueabihf-gcc CXX=arm-linux-gnueabihf-g++
-#   CPU コアは C68K（既定）。WebX68k の監視を外し、MIDI の遅らせはフロントエンドに任せる
+#   CPU コアは C68K（既定）。WebX68k のフックを外し、MIDI の遅延処理はフロントエンドに任せる
 else ifeq ($(platform), pomera)
 	A7FLAGS := -O2 -march=armv7ve -mtune=cortex-a7 -mfpu=neon-vfpv4 -mfloat-abi=hard
 	CFLAGS += -g $(A7FLAGS)
