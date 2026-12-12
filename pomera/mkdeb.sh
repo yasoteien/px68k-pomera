@@ -16,6 +16,8 @@ trap 'rm -rf "$work"' EXIT
 
 make all CROSS="${CROSS:-}" SYSROOT_LIB="${SYSROOT_LIB:-}" JOBS="${JOBS:-4}"
 make install PREFIX=/usr DESTDIR="$work/root" CROSS="${CROSS:-}" SYSROOT_LIB="${SYSROOT_LIB:-}"
+# デバッグ情報（ビルドした場所のパスを含む）を落とす
+"${CROSS:-}strip" --strip-unneeded "$work/root/usr/bin/px68k-pomera" "$work/root/usr/bin/drmhz" "$work/root/usr/lib/px68k-pomera/px68k_libretro.so"
 
 mkdir -p "$work/root/DEBIAN"
 size=$(du -sk "$work/root/usr" | cut -f1)
