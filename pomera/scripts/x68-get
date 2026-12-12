@@ -53,6 +53,19 @@ get_sion2() {
 get_sion4() { a=$(fetch $RETRO/games/shooting/sion4/OHXMAS21.LZH); w=$(unpack "$a") && [ -n "$w" ] || return 1; cp "$(firstimg "$w")" "$X68_HOME/games/sion4.xdf"; }
 get_karatedo() {
 	a=$(fetch $RETRO/games/fighting/karatedo/karatedo.lzh); w=$(unpack "$a") && [ -n "$w" ] || return 1; d=$(find "$w" -maxdepth 2 -type d -iname f6 | head -1)
+	# F6.X の init_chrinf は名前の終わりに「move.b 0,(a0)+」（0 番地の中身）を書く。実機では 0 番地が 0 なので
+	# 動くが、エミュレータでは 0 でないことがあり、ファイル名が壊れて開けない。作者の意図どおり「move.b #0,(a0)+」に直す
+	python3 - "$d/F6.X" <<'PYEOF' || return 1
+import sys
+p = sys.argv[1]; d = bytearray(open(p, "rb").read())
+pat, new = bytes.fromhex("10f80000"), bytes.fromhex("10fc0000")
+idx = [i for i in range(4, len(d) - 3) if d[i:i + 4] == pat and d[i - 4:i] in (bytes.fromhex("10fc0036"), bytes.fromhex("10fc004e"))]
+if len(idx) != 4:
+    sys.exit("F6.X の形が想定と違うので直しません（%d か所）" % len(idx))
+for i in idx:
+    d[i:i + 4] = new
+open(p, "wb").write(d)
+PYEOF
 	set --; for f in "$d"/*; do [ -f "$f" ] || continue
 		fn=$(basename "$f" | tr a-z A-Z)
 		case "$fn" in CONFIG.SYS|AUTOEXEC.BAT) ;; *) set -- "$@" --add "\\$fn=$f";; esac; done
@@ -119,7 +132,7 @@ otoko      男弾（縦スクロールシューティング、FD 版）
 otoko_g7   男弾（新しい版、ZMUSIC で音楽あり）
 sion2      SION II（3D シューティング、2 枚組）
 sion4      SION IV（3D ポリゴンシューティング）
-karatedo   空手道（格闘、要ジョイスティック）※未対応: F6.X が同梱されていない A:\TOOL\PIC.R を要る
+karatedo   空手道（格闘、要ジョイスティック）
 jong       じょんぐ（麻雀、マウスで操作）
 rc         RC-System（MIDI 演奏）。x68-get rc <曲の置き場> で曲も入れる
 greversi   ごーじゃすリバーシ（未対応: HDD イメージが要る）
