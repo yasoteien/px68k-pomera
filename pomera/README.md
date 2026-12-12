@@ -32,7 +32,7 @@
 
 ### apt でインストールする
 
-[pomera-dm250-image](https://github.com/yasoteien/pomera-dm250-image) の SD イメージには、[pomera-kernel](https://github.com/yasoteien/pomera-kernel) の apt リポジトリが設定されています。次のコマンドでインストールでき、以後は `sudo apt upgrade` で更新されます。
+[pomera-dm250-image](https://github.com/yasoteien/pomera-dm250-image) の SD イメージには、[pomera-kernel](https://github.com/yasoteien/pomera-kernel) の apt リポジトリが設定されています。次のコマンドでインストールでき、以降は `sudo apt upgrade` で更新されます。
 
 ```bash
 sudo apt update

@@ -484,10 +484,10 @@ struct core_arg { long nframes; double frame_ms; double *tcore; };
 
 static float (*core_vline_frac)(void); /* コアが走査線の位置を返す（無ければ 0） */
 double midi_guest_now(void) { return guest_acc_ms + (core_vline_frac ? core_vline_frac() * (1000.0 / cur_fps) : 0); }
-/* MIDI の送信時刻の基準（実時間 - ゲスト時刻、マイクロ秒）。--sync-display では液晶のリフレッシュレートが
- * 目標とわずかに違うため、実時間とゲスト時刻の差が少しずつ広がる（約 34〜58 分で opt_midi_latency の 500ms を使い切る）。
- * そこで差を時定数 MIDI_SLEW_FRAMES フレームでゆっくり追いかけ、テンポを揺らさずにずれだけを吸収する。
- * コアのスレッドが書き、MIDI のスレッドが読むので、64 ビットの不可分な読み書きにする */
+/* MIDI 送信時刻の基準（実時刻 - ゲスト時刻、マイクロ秒）。--sync-display では液晶のリフレッシュレートが
+ * 目標値とわずかに異なるため、実時刻とゲスト時刻の差が少しずつ広がる（約 34〜58 分で opt_midi_latency（500ms）の余裕を使い切る）。
+ * そこで基準時刻をこの差に時定数 MIDI_SLEW_FRAMES フレームでゆっくり追従させ、テンポを変えずにずれだけを吸収する。
+ * コアスレッドが書き込み、MIDI スレッドが読み込むので、64 ビットのアトミックな読み書きにする */
 #define MIDI_SLEW_FRAMES 1000.0
 static int64_t midi_anchor_us;
 double midi_t0(void) { return __atomic_load_n(&midi_anchor_us, __ATOMIC_RELAXED) / 1000.0; }
@@ -604,7 +604,7 @@ static void sync_display(SDL_Renderer *ren, double hz)
          if (crtc_id) break;
       }
       if (res) drmModeFreeResources(res);
-      if (fd >= 0 && crtc_id) { /* 終了時に戻すため、起動時の液晶のモードを覚えておく */
+      if (fd >= 0 && crtc_id) { /* 終了時に戻すため、起動時の表示モードを保存しておく */
          drmModeCrtc *c0 = drmModeGetCrtc(fd, crtc_id);
          if (c0) { sd_orig = c0->mode_valid ? c0->mode : base; sd_orig_valid = 1; drmModeFreeCrtc(c0); }
          sd_fd = fd; sd_crtc_id = crtc_id; sd_conn_id = conn_id;
@@ -620,7 +620,7 @@ static void sync_display(SDL_Renderer *ren, double hz)
    if (r == 0) sd_changed = 1;
    drmModeFreeCrtc(crtc);
 }
-/* 終了時に液晶のモードを起動時のものへ戻す（SDL の終了処理だけに任せない） */
+/* 終了時に、表示モードを起動時の設定へ戻す（SDL の終了処理だけに任せない） */
 static void sync_display_restore(void)
 {
    if (!sd_changed || !sd_orig_valid || sd_fd < 0) return;
