@@ -487,8 +487,12 @@ double midi_guest_now(void) { return guest_acc_ms + (core_vline_frac ? core_vlin
 /* MIDI 送信時刻の基準（実時刻 - ゲスト時刻、マイクロ秒）。--sync-display では液晶のリフレッシュレートが
  * 目標値とわずかに異なるため、実時刻とゲスト時刻の差が少しずつ広がる（約 34〜58 分で opt_midi_latency=500ms の余裕を使い切る）。
  * そこでこの基準を、その時点の（実時刻 - ゲスト時刻）に MIDI_SLEW_FRAMES フレームの時定数でゆっくり追従させ、テンポを変えずにずれだけを吸収する。
+ * ただし現在の差分（実時刻 - ゲスト時刻）と基準のずれが MIDI_SNAP_MS を超えた場合は、コアが一時停止していたとみなし
+ * （例: 起動時のリフレッシュレート切り替えで約 1 秒止まる場合）、基準を現在の差分へ即時更新する。
+ * ゆっくり追従させると、収束するまで送信遅延が長引くため。
  * コアスレッドが書き込み、MIDI スレッドが読み込むので、64 ビットでアトミックに読み書きする。 */
 #define MIDI_SLEW_FRAMES 1000.0
+#define MIDI_SNAP_MS 100.0
 static int64_t midi_anchor_us;
 double midi_t0(void) { return __atomic_load_n(&midi_anchor_us, __ATOMIC_RELAXED) / 1000.0; }
 
@@ -524,7 +528,8 @@ static void *core_thread(void *p)
       }
       double s = now_ms();
       if (opt_sync_display) {
-         anchor += ((s - guest_acc_ms) - anchor) / MIDI_SLEW_FRAMES;
+         double d = (s - guest_acc_ms) - anchor;
+         anchor += fabs(d) > MIDI_SNAP_MS ? d : d / MIDI_SLEW_FRAMES;
          __atomic_store_n(&midi_anchor_us, (int64_t)(anchor * 1000.0), __ATOMIC_RELAXED);
       }
       if (ft_cb) ft_cb(ft_ref);
