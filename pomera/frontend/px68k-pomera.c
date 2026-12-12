@@ -484,7 +484,13 @@ struct core_arg { long nframes; double frame_ms; double *tcore; };
 
 static float (*core_vline_frac)(void); /* コアが走査線の位置を返す（無ければ 0） */
 double midi_guest_now(void) { return guest_acc_ms + (core_vline_frac ? core_vline_frac() * (1000.0 / cur_fps) : 0); }
-double midi_t0(void) { return core_t0; }
+/* MIDI の送信時刻の基準（実時間 - ゲスト時刻、マイクロ秒）。--sync-display では液晶のリフレッシュレートが
+ * 目標とわずかに違うため、実時間とゲスト時刻の差が少しずつ広がる（約 34〜58 分で opt_midi_latency の 500ms を使い切る）。
+ * そこで差を時定数 MIDI_SLEW_FRAMES フレームでゆっくり追いかけ、テンポを揺らさずにずれだけを吸収する。
+ * コアのスレッドが書き、MIDI のスレッドが読むので、64 ビットの不可分な読み書きにする */
+#define MIDI_SLEW_FRAMES 1000.0
+static int64_t midi_anchor_us;
+double midi_t0(void) { return __atomic_load_n(&midi_anchor_us, __ATOMIC_RELAXED) / 1000.0; }
 
 static void *core_thread(void *p)
 {
@@ -496,6 +502,8 @@ static void *core_thread(void *p)
       struct itimerval it = { { 0, 1000 }, { 0, 1000 } }; setitimer(ITIMER_PROF, &it, NULL);
    }
    core_t0 = now_ms();
+   double anchor = core_t0;
+   __atomic_store_n(&midi_anchor_us, (int64_t)(anchor * 1000.0), __ATOMIC_RELAXED);
    for (long i = 0; i < a->nframes && !core_done && !shutdown_req && guest_acc_ms < opt_seconds * 1000; i++) {
       double fd = 1000.0 / cur_fps; /* このフレームの実機相当時間 */
       if (opt_sync_display) {
@@ -515,6 +523,10 @@ static void *core_thread(void *p)
          }
       }
       double s = now_ms();
+      if (opt_sync_display) {
+         anchor += ((s - guest_acc_ms) - anchor) / MIDI_SLEW_FRAMES;
+         __atomic_store_n(&midi_anchor_us, (int64_t)(anchor * 1000.0), __ATOMIC_RELAXED);
+      }
       if (ft_cb) ft_cb(ft_ref);
       float vf0 = core_vline_frac ? core_vline_frac() : 0;
       g_run();
@@ -572,6 +584,7 @@ static int make_mode(const drmModeModeInfo *base, double hz, drmModeModeInfo *ou
    snprintf(m.name, sizeof m.name, "%ux%u@%.2f", m.hdisplay, m.vdisplay, hz);
    *out = m; return 1;
 }
+static int sd_fd = -1; static uint32_t sd_crtc_id, sd_conn_id; static drmModeModeInfo sd_orig; static int sd_orig_valid, sd_changed;
 static void sync_display(SDL_Renderer *ren, double hz)
 {
    static int fd = -1; static uint32_t crtc_id, conn_id; static drmModeModeInfo base; static int ready;
@@ -591,6 +604,11 @@ static void sync_display(SDL_Renderer *ren, double hz)
          if (crtc_id) break;
       }
       if (res) drmModeFreeResources(res);
+      if (fd >= 0 && crtc_id) { /* 終了時に戻すため、起動時の液晶のモードを覚えておく */
+         drmModeCrtc *c0 = drmModeGetCrtc(fd, crtc_id);
+         if (c0) { sd_orig = c0->mode_valid ? c0->mode : base; sd_orig_valid = 1; drmModeFreeCrtc(c0); }
+         sd_fd = fd; sd_crtc_id = crtc_id; sd_conn_id = conn_id;
+      }
    }
    if (fd < 0 || !crtc_id) return;
    drmModeModeInfo m;
@@ -599,7 +617,19 @@ static void sync_display(SDL_Renderer *ren, double hz)
    if (!crtc) return;
    int r = drmModeSetCrtc(fd, crtc_id, crtc->buffer_id, 0, 0, &conn_id, 1, &m);
    fprintf(stderr, "sync-display: %s (v=%u h=%u) -> %d\n", m.name, m.vtotal, m.htotal, r);
+   if (r == 0) sd_changed = 1;
    drmModeFreeCrtc(crtc);
+}
+/* 終了時に液晶のモードを起動時のものへ戻す（SDL の終了処理だけに任せない） */
+static void sync_display_restore(void)
+{
+   if (!sd_changed || !sd_orig_valid || sd_fd < 0) return;
+   drmModeCrtc *crtc = drmModeGetCrtc(sd_fd, sd_crtc_id);
+   if (!crtc) return;
+   int r = drmModeSetCrtc(sd_fd, sd_crtc_id, crtc->buffer_id, 0, 0, &sd_conn_id, 1, &sd_orig);
+   fprintf(stderr, "sync-display: restore %s -> %d\n", sd_orig.name, r);
+   drmModeFreeCrtc(crtc);
+   sd_changed = 0;
 }
 
 static int run_threaded(long nframes, double fps, SDL_Renderer *ren, double *tcore, double *tpres)
@@ -671,6 +701,7 @@ static int run_threaded(long nframes, double fps, SDL_Renderer *ren, double *tco
           sc / done, tcore[done / 2], tcore[done * 9 / 10], tcore[done * 99 / 100], tcore[done - 1],
           sp / np, tpres[np / 2], tpres[np * 9 / 10], tpres[np - 1], 1000.0 / cur_fps);
    write_ppm(opt_ppm);
+   sync_display_restore();
    SDL_Quit();
    return 0;
 }
