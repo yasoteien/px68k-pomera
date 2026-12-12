@@ -40,8 +40,12 @@ void RTC_Init(void)
 
 uint8_t FASTCALL RTC_Read(uint32_t adr)
 {
+   /* Pomera: パネル表示の時計などで連続して読まれるので、1 秒の間は前回の結果を使う */
+   static time_t last_t = (time_t)-1;
+   static struct tm last_tm;
+   struct tm *tm = &last_tm;
    time_t t      = time(NULL);
-   struct tm *tm = localtime(&t);
+   if (t != last_t) { localtime_r(&t, &last_tm); last_t = t; }
 
    adr          &= 0x1f;
    if (!(adr & 1))
