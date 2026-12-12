@@ -18,3 +18,4 @@ libretro/obj
 pomera/frontend/px68k-pomera
 pomera/frontend/drmhz
 *.o
+pomera/*.deb
