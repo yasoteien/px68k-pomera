@@ -62,8 +62,14 @@ static void LoadDefaults(void)
 	Config.XVIMode = 0;
 	Config.ToneMap = 0;
 	Config.ToneMapFile[0] = 0;
+#ifdef PX68K_POMERA
+	/* MIDI の遅らせはフロントエンドが X68000 の中の時刻で行う（実時間で遅らせるとテンポが揺れる） */
+	Config.MIDIDelay = 0;
+	Config.MIDIAutoDelay = 0;
+#else
 	Config.MIDIDelay = Config.BufferSize*5;
 	Config.MIDIAutoDelay = 1;
+#endif
 	Config.VbtnSwap = 0;
 	Config.JoyOrMouse = 1;
 
