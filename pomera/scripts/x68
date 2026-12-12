@@ -6,7 +6,7 @@
 #     名前は $X68_HOME/games（既定 ~/x68k/games）内のソフト。x68-get でダウンロードする
 #     MHz の既定は 16（XVI 相当）
 #   環境変数:
-#     X68AUDIO  音声出力先（ALSA。既定: 再生可能な最初の USB オーディオ機器、無ければ無音）
+#     X68AUDIO  音声出力先（ALSA。既定: 再生可能な最初の USB オーディオデバイス、無ければ無音）
 #     X68MIDI   MIDI 出力先（例 hw:1,0,2。amidi -l で一覧）。X68MIDITYPE（LA・GM・GS・XG、既定 GS）
 #     X68OPTS   px68k-pomera へそのまま渡す追加オプション
 #   終了方法: ESC を 2 秒押し続ける
@@ -34,7 +34,7 @@ mhz=${2:-16}
 if [ -f "$g" ]; then img=$g
 elif [ -f "$X68_HOME/games/$g.m3u" ]; then img=$X68_HOME/games/$g.m3u
 elif [ -f "$X68_HOME/games/$g.xdf" ]; then img=$X68_HOME/games/$g.xdf
-else echo "x68: 見つかりません: $g（x68-get list で取得可能な一覧を確認）" >&2; exit 1; fi
+else echo "x68: 見つかりません: $g（x68-get list でダウンロード可能なソフト一覧を確認）" >&2; exit 1; fi
 
 audio=${X68AUDIO:-}
 if [ -z "$audio" ]; then   # 再生可能な最初の USB オーディオ機器

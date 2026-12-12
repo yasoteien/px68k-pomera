@@ -4,11 +4,11 @@
  *  - 画面: SDL2（KMSDRM + GLES2 = Mali400）。液晶のリフレッシュレートを X68000 側に合わせる（--sync-display）
  *  - コア実行・描画・音声・MIDI を別スレッドに分け、CPU0（USB 割り込みが集中する）以外に固定する
  *  - 音声: ALSA 直接出力（plughw）。MIDI: コア側 MIDI ボード（CZ-6BM1）の出力を ALSA rawmidi へ、
- *    ゲスト時刻順に並べ直して送信する
+ *    ゲスト時刻に合わせて送信タイミングを調整して送信する
  *  - 入力: keyd の仮想キーボードを排他取得して読む。パッドは SDL の GameController
  *
  * 通常プレイ時は --play（後述の使い方を参照）。計測・プロファイル用機能（--headless、X68PROF など）も残してある。
- * 設計理由と実測値は、リポジトリの pomera/README.md を参照。
+ * 設計理由と実測値は、リポジトリの pomera/MANUAL.md を参照。
  *
  * Copyright (C) 2026 yasoteien
  * This program is free software; you can redistribute it and/or modify it under the terms of the
@@ -45,7 +45,7 @@ static const char *opt_fskip = NULL; /* px68k_frameskip: "1/2 Frame" など */
 static const char *opt_hdd = NULL;   /* --hdd: SASI の HDD0（コアの px68k_pomera_hdd0） */
 static int opt_headless = 0, opt_vsync = 0;
 static volatile int shutdown_req = 0; /* X68000 のソフトが電源を切った（RETRO_ENVIRONMENT_SHUTDOWN） */
-static int opt_sync_display = 0; /* 液晶の周波数を X68000 の画面に合わせる */
+static int opt_sync_display = 0; /* 液晶のリフレッシュレートを X68000 の画面に合わせる */
 static double opt_seconds = 60.0;
 static int opt_pin = 0; /* --pin: コア実行=CPU3、描画=CPU2、音声=CPU1 に固定（CPU0 は USB の割り込み） */
 static const char *opt_ppm = NULL; /* --ppm で最後の画面を書き出す */
@@ -88,7 +88,7 @@ static long midi_ring_overflow, midi_late, midi_stuck;
 static FILE *trace_fp; static double midi_late_max, midi_late_sum;
 static double opt_midi_latency = 500.0; /* ms */
 static double now_ms(void);
-extern double midi_guest_now(void); /* ゲスト時刻（ms）と開始時刻を返す。core_thread 側で定義 */
+extern double midi_guest_now(void); /* ゲスト時刻（ms）を返す。core_thread 側で定義 */
 extern double midi_t0(void);
 static void rt_self(int prio);
 static void *midi_thread(void *p)
@@ -131,7 +131,7 @@ static bool midi_write(uint8_t b, uint32_t delta)
       fprintf(stderr, "midi=%s type=%s\n", opt_midi, opt_midi_type);
       pthread_t t; pthread_create(&t, NULL, midi_thread, NULL); pthread_detach(t);
    }
-   /* コアは短いメッセージを常に 3 バイトで送る。2 バイトメッセージ（Cx・Dx）の 3 バイト目を破棄する */
+   /* コアはショートメッセージを常に 3 バイトで送る。2 バイトメッセージ（Cx・Dx）の 3 バイト目を破棄する */
    if (b >= 0x80 && b < 0xf0) { midi_state_len = ((b & 0xf0) == 0xc0 || (b & 0xf0) == 0xd0) ? 2 : 3; midi_state_cnt = 1; }
    else if (b >= 0xf0 && b < 0xf8) { midi_state_len = 0; midi_state_cnt = 0; } /* SysEx など: そのまま通す */
    else if (b < 0x80 && midi_state_len) {
@@ -182,7 +182,7 @@ static bool env_cb(unsigned cmd, void *data)
       else if (!strcmp(v->key, "px68k_ramsize")) v->value = opt_ram;
       else if (!strcmp(v->key, "px68k_frameskip")) v->value = opt_fskip;
       else if (!strcmp(v->key, "px68k_pomera_hdd0")) v->value = opt_hdd;
-      else if (!strcmp(v->key, "px68k_adjust_frame_rates") && opt_sync_display) v->value = "disabled"; /* 丸めなしのネイティブ周波数（55.46・61.46）を使う */
+      else if (!strcmp(v->key, "px68k_adjust_frame_rates") && opt_sync_display) v->value = "disabled"; /* 丸めなしの本来のリフレッシュレート（55.46・61.46）を使う */
       /* MIDI ボード（CZ-6BM1）のエミュレーションは、MIDI 出力先が無くても常に有効にする。px68k は読み出し時の
        * バスエラーを CPU に伝えないので、ボード無しだと ZMUSIC などが「有り」と誤って判断し、
        * 送信準備完了を永久に待って停止する（男弾・SION IV で確認）。出力先が無ければ送信データは破棄する */
@@ -227,7 +227,7 @@ static void video_cb(const void *d, unsigned w, unsigned h, size_t pitch)
       pthread_mutex_unlock(&fb_mx);
    }
 }
-/* --audio DEV: エミュレータの音をリングバッファへ溜め、別スレッドで ALSA へ書く */
+/* --audio DEV: エミュレータの音をリングバッファへため、別スレッドで ALSA へ書く */
 #include <alsa/asoundlib.h>
 static const char *opt_audio = NULL;
 #define RING_FRAMES 65536 /* 2ch で 1 フレーム単位。約 1.5 秒（44.1kHz） */
@@ -290,7 +290,7 @@ static void *audio_thread(void *p)
          if (w < 0) { audio_xrun++; snd_pcm_recover(pcm, (int)w, 1); }
          continue;
       }
-      /* 溜まりすぎ: 目安を超えた量に応じて、1 ピリオドで最大 1 ピリオド分まで間引いて詰める */
+      /* たまりすぎ: 目安を超えた量に応じて、1 ピリオドで最大 1 ピリオド分まで間引いて詰める */
       size_t take = PER;
       if (avail > HIGH) {
          size_t extra = (avail - HIGH) / 8; if (extra < 1) extra = 1; if (extra > PER) extra = PER;
@@ -718,8 +718,9 @@ int main(int argc, char **argv)
       return 2;
    }
 
-   /* コアは RTC のレジスタを読むたびに localtime() を呼ぶ。TZ が無いと glibc は毎回 /etc/localtime を stat する
-    * （RCP のパネル表示で 1 フレームあたり約 290 回）。TZ を設定しておけば読み直さない */
+   /* TZ が無いと glibc は localtime() のたびに /etc/localtime を stat する。元のコアは RTC のレジスタを読むたびに
+    * localtime() を呼んでいた（改変前は RCP のパネル表示で 1 フレームあたり約 290 回。今のコアは 1 秒間キャッシュする）。
+    * TZ を設定しておけば読み直さない */
    if (!getenv("TZ")) setenv("TZ", ":/etc/localtime", 1);
    tzset();
    void *h = dlopen(core, RTLD_NOW);

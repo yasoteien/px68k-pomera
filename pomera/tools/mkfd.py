@@ -2,11 +2,11 @@
 # mkfd.py: Human68k の起動用 FD イメージ（2HD・1232KB・XDF 形式）を作る。
 #
 #   mkfd.py <出力.xdf> --base human302.xdf [オプション...]
-#     --sys                 ベースから HUMAN.SYS・COMMAND.X をコピーする（起動に必要。ほかより先に置く）
+#     --sys                 ベースから HUMAN.SYS・COMMAND.X をコピーする（起動に必要。ほかのオプションより先に指定する）
 #     --base-file <ベースのパス>[=<A:のパス>]  ベースのファイルをコピーする（例 \SYS\FLOAT2.X=\FLOAT2.X）
 #     --add <A:のパス>=<ファイル>  ローカルのファイルを追加する（例 \RCP.X=./rcp.x）
 #     --dir <A:のパス>=<ディレクトリ>  ローカルのディレクトリを中身ごと追加する
-#     --text <A:のパス>=<テキスト>   テキストファイルを書き込む（\n で改行、CR LF にして書く。CONFIG.SYS など）
+#     --text <A:のパス>=<テキスト>   テキストファイルを書き込む（\n で改行、CRLF で書き込む。CONFIG.SYS など）
 #   mkfd.py --list <イメージ> [<A:のパス>]   ファイル一覧を表示する
 #   mkfd.py --get <イメージ> <A:のパス> <出力>  1 ファイル取り出す
 #   mkfd.py --append <イメージ> <A:のパス>=<ファイル>...  既存の FD・HDD イメージに追加する
@@ -136,7 +136,7 @@ class Fd:
     def read(self, path):
         _, _, hit = self.lookup(path)
         if not hit:
-            raise SystemExit(f"ベースにありません: {path}")
+            raise SystemExit(f"ベースイメージに見つかりません: {path}")
         _, attr, c, size, _ = hit
         buf = b"".join(self.d[self.cl_off(x):self.cl_off(x) + self.sec] for x in self.chain(c))
         return bytes(buf[:size])
@@ -155,7 +155,7 @@ class Fd:
                 self.fat_set(c, self.eoc)
                 self.d[self.cl_off(c):self.cl_off(c) + self.sec] = bytes(self.sec)
                 return self.cl_off(c)
-        raise SystemExit("FD の空きが足りません")
+        raise SystemExit("イメージの空き容量が不足しています")
 
     @staticmethod
     def _name(name):
@@ -309,7 +309,7 @@ def main(argv):
         return
     if len(argv) >= 2 and argv[1] == "--add-poweroff":
         # mkfd.py --add-poweroff <イメージ> <POWEROFF.R>
-        #   A:\POWEROFF.R を置き、AUTOEXEC.BAT の最後に A:\POWEROFF.R の行を足す（ソフトを終えたら電源を切る）
+        #   A:\POWEROFF.R を置き、AUTOEXEC.BAT の末尾に A:\POWEROFF.R の行を追加する（ソフト終了時に電源を切る）
         img = argv[2]
         fd = open_vol(open(img, "rb").read())
         fd.delete("\\POWEROFF.R")
@@ -319,7 +319,7 @@ def main(argv):
         old = old.split(b"\x1a")[0]                      # EOF マーカー（^Z）より後は捨てる
         if b"POWEROFF" not in old.upper():
             if old and not old.endswith(b"\n"):
-                old += b"\r\n"                          # 最後の行に改行が無い時は足す
+                old += b"\r\n"                          # 最後の行に改行が無い時は追加する
             fd.delete("\\AUTOEXEC.BAT")
             fd.write("\\AUTOEXEC.BAT", old + b"A:\\POWEROFF.R\r\n")
         with open(img, "wb") as f:
