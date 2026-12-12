@@ -1,0 +1,47 @@
+#!/bin/sh
+# x68: Pomera で X68000 のソフトを動かす。
+#
+#   x68 <名前|FD イメージ|.m3u> [MHz]      例: x68 ch68 ／ x68 rcsystem ／ x68 ~/my.xdf 25
+#     名前は $X68_HOME/games（既定 ~/x68k/games）の物。x68-get で取ってくる
+#     MHz の既定は 16（XVI 相当）
+#   環境変数:
+#     X68AUDIO  音の出口（ALSA。既定: 再生のできる最初の USB の音の機器、無ければ鳴らさない）
+#     X68MIDI   MIDI の出口（例 hw:1,0,2。amidi -l で一覧）。X68MIDITYPE（LA・GM・GS・XG、既定 GS）
+#     X68OPTS   px68k-pomera へそのまま渡す指定
+#   終わり方: ESC を 2 秒押し続ける
+#
+# Copyright (C) 2026 yasoteien. GPL-2.0（リポジトリの COPYING）。
+set -eu
+X68_HOME=${X68_HOME:-$HOME/x68k}
+LIBDIR=${X68_LIBDIR:-/usr/lib/px68k-pomera}
+BIN=px68k-pomera
+if [ ! -d "$LIBDIR" ]; then   # リポジトリから直接使う時
+	LIBDIR=$(cd "$(dirname "$0")/.." && pwd); BIN=$LIBDIR/frontend/px68k-pomera
+	CORE=$(cd "$LIBDIR/.." && pwd)/px68k_libretro.so
+else
+	CORE=$LIBDIR/px68k_libretro.so
+fi
+g=${1:?"使い方: x68 <名前|FD イメージ|.m3u> [MHz]"}
+mhz=${2:-16}
+if [ -f "$g" ]; then img=$g
+elif [ -f "$X68_HOME/games/$g.m3u" ]; then img=$X68_HOME/games/$g.m3u
+elif [ -f "$X68_HOME/games/$g.xdf" ]; then img=$X68_HOME/games/$g.xdf
+else echo "x68: 見つかりません: $g（x68-get list で取れる物を見る）" >&2; exit 1; fi
+
+audio=${X68AUDIO:-}
+if [ -z "$audio" ]; then   # 再生のできる最初の USB の音の機器
+	for c in $(aplay -l 2>/dev/null | sed -n 's/^\(カード\|card\) \([0-9]*\):.*/\2/p' | sort -un); do
+		if [ -e "/proc/asound/card$c/usbid" ]; then audio=plughw:$c,0; break; fi
+	done
+fi
+
+# コアは ROM を <sys>/keropi から読み、設定と SRAM もそこへ書く。利用者ごとの場所に ROM へのリンクを張る
+SYSD=$X68_HOME/system
+mkdir -p "$SYSD/keropi"
+for f in iplrom.dat cgrom.dat; do
+	[ -e "$SYSD/keropi/$f" ] || ln -s "$LIBDIR/system/$f" "$SYSD/keropi/$f"
+done
+set -- --core "$CORE" --disk "$img" --sys "$SYSD" --cpu "$mhz" --play
+[ -n "$audio" ] && set -- "$@" --audio "$audio"
+[ -n "${X68MIDI:-}" ] && set -- "$@" --midi "$X68MIDI" --midi-type "${X68MIDITYPE:-GS}"
+exec $BIN "$@" ${X68OPTS:-}

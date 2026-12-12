@@ -8,6 +8,8 @@
 #     --dir <A:のパス>=<ディレクトリ>  手元のディレクトリを中身ごと置く
 #     --text <A:のパス>=<文>   文を置く（\n で改行、CR LF にして書く。CONFIG.SYS など）
 #   mkfd.py --list <イメージ> [<A:のパス>]   中身を一覧する
+#   mkfd.py --get <イメージ> <A:のパス> <出力>  1 ファイル取り出す
+#   mkfd.py --append <イメージ> <A:のパス>=<ファイル>...  できている FD に足す
 #
 # ブートセクタ（IPL と BPB）はベースの物を写す。HUMAN.SYS は IPL が読めるよう先頭に連続で置く。
 # ファイル名は 8.3 文字まで（Human68k の長い名前には対応しない）。
@@ -190,6 +192,24 @@ def add_tree(fd, dst, src):
 
 
 def main(argv):
+    if len(argv) >= 2 and argv[1] == "--append":
+        # mkfd.py --append <イメージ> <A:のパス>=<ファイル>...  できている FD に足す（入らなければ何も書かずに失敗）
+        img = argv[2]
+        fd = Fd(open(img, "rb").read())
+        for v in argv[3:]:
+            dst, _, src = v.partition("=")
+            with open(src, "rb") as f:
+                fd.write(dst, f.read())
+        with open(img, "wb") as f:
+            f.write(fd.d)
+        print(f"{img}: 空き {fd.free_bytes()} バイト")
+        return
+    if len(argv) >= 2 and argv[1] == "--get":
+        # mkfd.py --get <イメージ> <A:のパス> <出力のファイル>
+        fd = Fd(open(argv[2], "rb").read())
+        with open(argv[4], "wb") as f:
+            f.write(fd.read(argv[3]))
+        return
     if len(argv) >= 2 and argv[1] == "--list":
         fd = Fd(open(argv[2], "rb").read())
         path = argv[3] if len(argv) > 3 else "\\"
