@@ -6,6 +6,8 @@
 
 extern	uint8_t	SysPort[7];
 
+extern int SysPort_PowerOffRequested; /* X68000 のソフトが電源を切った（フロントエンドへ終了を知らせる） */
+
 void SysPort_Init(void);
 uint8_t FASTCALL SysPort_Read(uint32_t adr);
 void FASTCALL SysPort_Write(uint32_t adr, uint8_t data);

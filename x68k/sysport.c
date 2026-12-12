@@ -14,9 +14,11 @@ typedef struct
 	uint8_t monitor;
 	uint8_t keyctrl;
 	uint8_t cputype;
+	uint8_t poweroff_seq; /* 電源断の手順の進み（$00・$0F・$0F） */
 } SYSPORT;
 
 static SYSPORT sysport;
+int SysPort_PowerOffRequested = 0;
 
 int SysPort_StateAction(StateMem *sm, int load, int data_only)
 {
@@ -105,6 +107,18 @@ void FASTCALL SysPort_Write(uint32_t adr, uint8_t data)
 				SRAM_WriteEnable(1);
 			else
 				SRAM_WriteEnable(0);
+			break;
+		case 7:
+			/* 電源の制御（$E8E00F）。$00・$0F・$0F の順に書くと電源が切れる
+			 * （NetBSD/x68k の dopoweroff と同じ手順）。フロントエンドへ終了を知らせる */
+			if (data == 0x00)
+				sysport.poweroff_seq = 1;
+			else if (data == 0x0f && sysport.poweroff_seq == 1)
+				sysport.poweroff_seq = 2;
+			else if (data == 0x0f && sysport.poweroff_seq == 2)
+				SysPort_PowerOffRequested = 1;
+			else
+				sysport.poweroff_seq = 0;
 			break;
 		default:
 			break;

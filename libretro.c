@@ -2548,6 +2548,13 @@ void retro_run(void)
       soundbuf_size                           = current_soundbuf_size();
    }
 
+   /* X68000 のソフトが電源を切ったら、フロントエンドへ終了を知らせる */
+   if (SysPort_PowerOffRequested)
+   {
+      SysPort_PowerOffRequested = 0;
+      environ_cb(RETRO_ENVIRONMENT_SHUTDOWN, NULL);
+   }
+
    input_poll_cb();
    rumble_frames();
 
