@@ -22,7 +22,7 @@ if [ ! -d "$LIBDIR" ]; then   # リポジトリから直接使う時
 else
 	CORE=$LIBDIR/px68k_libretro.so
 fi
-g=${1:-human}   # 名前を省くと Human68k 3.02 で起動する（A> が出る。終わる時は POWEROFF と打つ）
+g=${1:-human}   # 名前を省略すると Human68k 3.02 で起動する（A> が表示される。終了時は POWEROFF と入力する）
 if [ "$g" = human ] && [ ! -f "$X68_HOME/games/human.xdf" ]; then
 	# 書き込めるようにローカルへコピーし、電源を切るコマンド POWEROFF.R を入れる（AUTOEXEC.BAT は変えない）
 	mkdir -p "$X68_HOME/games"
@@ -51,7 +51,7 @@ for f in iplrom.dat cgrom.dat; do
 done
 set -- --core "$CORE" --disk "$img" --sys "$SYSD" --cpu "$mhz" --play
 [ -n "$audio" ] && set -- "$@" --audio "$audio"
-# <名前>.hdf があれば SASI の HDD としてつなぐ（Human68k では C:）
+# <名前>.hdf があれば SASI HDD として接続する（Human68k では C:）
 hdd=${img%.*}.hdf
 [ -f "$hdd" ] && set -- "$@" --hdd "$hdd"
 [ -n "${X68MIDI:-}" ] && set -- "$@" --midi "$X68MIDI" --midi-type "${X68MIDITYPE:-GS}"

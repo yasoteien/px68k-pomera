@@ -25,7 +25,7 @@ Version: $ver
 Architecture: armhf
 Maintainer: yasoteien <263659156+yasoteien@users.noreply.github.com>
 Installed-Size: $size
-Depends: libsdl2-2.0-0, libasound2t64, libdrm2, python3, lhasa, curl
+Depends: libc6 (>= 2.38), libstdc++6, libgcc-s1, libsdl2-2.0-0, libasound2t64, libdrm2, alsa-utils, python3, lhasa, curl
 Section: otherosfs
 Priority: optional
 Homepage: https://github.com/yasoteien/px68k-pomera
