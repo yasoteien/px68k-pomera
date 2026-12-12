@@ -42,6 +42,7 @@ static const char *opt_sysdir = ".";
 static char opt_cpu[32] = "10";
 static const char *opt_ram = "12MB";
 static const char *opt_fskip = NULL; /* px68k_frameskip: "1/2 Frame" など */
+static const char *opt_hdd = NULL;   /* --hdd: SASI の HDD0（コアの px68k_pomera_hdd0） */
 static int opt_headless = 0, opt_vsync = 0;
 static int opt_sync_display = 0; /* 液晶の周波数を X68000 の画面に合わせる */
 static double opt_seconds = 60.0;
@@ -177,6 +178,7 @@ static bool env_cb(unsigned cmd, void *data)
       if (!strcmp(v->key, "px68k_cpuspeed")) v->value = opt_cpu;
       else if (!strcmp(v->key, "px68k_ramsize")) v->value = opt_ram;
       else if (!strcmp(v->key, "px68k_frameskip")) v->value = opt_fskip;
+      else if (!strcmp(v->key, "px68k_pomera_hdd0")) v->value = opt_hdd;
       else if (!strcmp(v->key, "px68k_adjust_frame_rates") && opt_sync_display) v->value = "disabled"; /* 丸めない本来の周波数（55.46・61.46）を使う */
       else if (!strcmp(v->key, "px68k_midi_output")) v->value = opt_midi ? "enabled" : "disabled";
       else if (!strcmp(v->key, "px68k_midi_output_type")) v->value = opt_midi_type;
@@ -655,6 +657,7 @@ int main(int argc, char **argv)
       else if (!strcmp(argv[i], "--vsync")) opt_vsync = 1;
       else if (!strcmp(argv[i], "--threaded")) opt_threaded = 1;
       else if (!strcmp(argv[i], "--pace")) opt_pace = 1;
+      else if (!strcmp(argv[i], "--hdd")) opt_hdd = argv[++i];
       else if (!strcmp(argv[i], "--play")) { opt_threaded = opt_pace = opt_pin = 1; opt_sync_display = 1; opt_vsync = 1; opt_copy_every = 1; opt_seconds = 0; }
       else if (!strcmp(argv[i], "--sync-display")) { opt_sync_display = 1; opt_vsync = 1; opt_copy_every = 1; }
       else if (!strcmp(argv[i], "--midi")) opt_midi = argv[++i];
@@ -674,6 +677,7 @@ int main(int argc, char **argv)
          "  --midi <ALSA>       MIDI の出口（例 hw:1,0,2）  --midi-type <LA|GM|GS|XG>（既定 GS）\n"
          "  --midi-latency <ms> MIDI を送るまでの遅れ（既定 500）\n"
          "  --ram <1MB..12MB>   メモリ（既定 12MB）\n"
+         "  --hdd <HDD イメージ> SASI の HDD をつなぐ（起動は --disk の FD から。Human68k では C: になる）\n"
          "  測る時: --headless --seconds <秒> --ppm <最後の画面> ／ 環境変数 X68PROF・X68TRACE・X68FRAMEHASH\n"
          "  終わり方: ESC を 2 秒押し続ける\n");
       return 2;

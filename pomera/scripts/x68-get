@@ -97,8 +97,14 @@ get_otoko_g7() {
 	keepdocs otoko_g7 "$w"
 }
 get_greversi() {
-	echo "greversi（ごーじゃすリバーシ）は約 12MB で FD に入らず、HDD イメージが要ります。まだ対応していません。" >&2
-	return 1
+	# 約 12MB で FD に入らないので、SASI の HDD（C:）に置き、FD から Human68k を起動して動かす
+	a=$(fetch $RETRO/games/think/greversi/GREV016.LZH) || return 1; w=$(unpack "$a") && [ -n "$w" ] || return 1
+	$MKFD --hdd "$X68_HOME/games/greversi.hdf" --add "\\GREVERSI\\GREVERSI.X=$w/GREVERSI.X" \
+		--dir "\\GREVERSI\\GREVDATA=$w/GREVDATA" >/dev/null || return 1
+	$MKFD "$X68_HOME/games/greversi.xdf" --base "$HUMAN" --sys --base-file '\SYS\FLOAT2.X' \
+		--text '\CONFIG.SYS=FILES     = 30\nBUFFERS   = 20 1024\nLASTDRIVE = Z:\nDEVICE    = \SYS\FLOAT2.X\n' \
+		--text '\AUTOEXEC.BAT=ECHO OFF\nC:\nCD \GREVERSI\nGREVERSI\n' >/dev/null || return 1
+	keepdocs greversi "$w"
 }
 get_rc() { # get_rc [曲の置き場]
 	a=$(fetch $RETRO/sound/rc/rcsystem/rc3013.Lzh); w=$(unpack "$a")
@@ -122,7 +128,7 @@ get_rc() { # get_rc [曲の置き場]
 	fi
 }
 
-NAMES="ch68 otoko sion2 sion4 karatedo jong otoko_g7"
+NAMES="ch68 otoko sion2 sion4 karatedo jong otoko_g7 greversi"
 case "${1:-}" in
 	""|-h|--help) sed -n '2,12p' "$0" | sed 's/^# \{0,1\}//'; exit 0;;
 	list)
@@ -135,7 +141,7 @@ sion4      SION IV（3D ポリゴンシューティング）
 karatedo   空手道（格闘、要ジョイスティック）
 jong       じょんぐ（麻雀、マウスで操作）
 rc         RC-System（MIDI 演奏）。x68-get rc <曲の置き場> で曲も入れる
-greversi   ごーじゃすリバーシ（未対応: HDD イメージが要る）
+greversi   ごーじゃすリバーシ（約 12MB。HDD イメージ greversi.hdf を作る）
 EOF
 		exit 0;;
 	all) set -- $NAMES;;
@@ -143,7 +149,7 @@ EOF
 esac
 rc_all=0
 for name in "$@"; do
-	case " $NAMES greversi " in *" $name "*) ;; *) die "知らない名前です: $name（x68-get list で一覧）";; esac
+	case " $NAMES " in *" $name "*) ;; *) die "知らない名前です: $name（x68-get list で一覧）";; esac
 	if "get_$name"; then echo "$name: できました"; else echo "$name: 失敗しました" >&2; rc_all=1; fi
 done
 echo "置き場: $X68_HOME/games（起動は x68 <名前>）"

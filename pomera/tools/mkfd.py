@@ -9,7 +9,8 @@
 #     --text <A:のパス>=<文>   文を置く（\n で改行、CR LF にして書く。CONFIG.SYS など）
 #   mkfd.py --list <イメージ> [<A:のパス>]   中身を一覧する
 #   mkfd.py --get <イメージ> <A:のパス> <出力>  1 ファイル取り出す
-#   mkfd.py --append <イメージ> <A:のパス>=<ファイル>...  できている FD に足す
+#   mkfd.py --append <イメージ> <A:のパス>=<ファイル>...  できている FD・HDD に足す
+#   mkfd.py --hdd <出力.hdf> [--add・--dir・--text ...]  40MB の SASI の HDD を作る（データ用。起動は FD から）
 #
 # ブートセクタ（IPL と BPB）はベースの物を写す。HUMAN.SYS は IPL が読めるよう先頭に連続で置く。
 # ファイル名は Human68k の形（基本名 18 文字・拡張子 3 文字まで）。
@@ -33,28 +34,48 @@ NCLUS = TOTAL - DATA_SEC + 2
 
 
 class Fd:
+    """FAT のボリューム。既定は 2HD の FD（FAT12・リトルエンディアン）。Hdd が SASI の HDD（FAT16・ビッグエンディアン）"""
+    sec, base_off, fat_sec, fat_len, nfats = SEC, 0, FAT_SEC, FAT_LEN, NFATS
+    root_sec, root_ent, data_sec, nclus, fat16 = ROOT_SEC, ROOT_ENT, DATA_SEC, NCLUS, False
+
     def __init__(self, data):
         self.d = bytearray(data)
         if len(self.d) != TOTAL * SEC:
             raise SystemExit(f"2HD（{TOTAL * SEC} バイト）のイメージではありません")
 
     # ---- FAT12 ----
+    def _fat_base(self, f):
+        return self.base_off + (self.fat_sec + f * self.fat_len) * self.sec
+
     def fat_get(self, n):
-        off = FAT_SEC * SEC + n * 3 // 2
+        if self.fat16:
+            off = self._fat_base(0) + n * 2
+            return (self.d[off] << 8) | self.d[off + 1]          # Human68k の FAT16 はビッグエンディアン
+        off = self._fat_base(0) + n * 3 // 2
         v = self.d[off] | (self.d[off + 1] << 8)
         return (v >> 4) if n & 1 else (v & 0xfff)
 
     def fat_set(self, n, val):
-        for f in range(NFATS):
-            off = (FAT_SEC + f * FAT_LEN) * SEC + n * 3 // 2
+        for f in range(self.nfats):
+            if self.fat16:
+                off = self._fat_base(f) + n * 2
+                self.d[off] = (val >> 8) & 0xff
+                self.d[off + 1] = val & 0xff
+                continue
+            off = self._fat_base(f) + n * 3 // 2
             v = self.d[off] | (self.d[off + 1] << 8)
             v = ((v & 0x000f) | (val << 4)) if n & 1 else ((v & 0xf000) | val)
             self.d[off] = v & 0xff
             self.d[off + 1] = (v >> 8) & 0xff
 
+    @property
+    def eoc(self):
+        return 0xffff if self.fat16 else 0xfff
+
     def chain(self, c):
         out = []
-        while 2 <= c < 0xff8 and len(out) < NCLUS:
+        end = 0xfff8 if self.fat16 else 0xff8
+        while 2 <= c < end and len(out) < self.nclus:
             out.append(c)
             c = self.fat_get(c)
         return out
@@ -62,25 +83,25 @@ class Fd:
     def alloc(self, n):
         """連続した n クラスタを取る（HUMAN.SYS を IPL が読めるよう、先頭から詰める）"""
         run = 0
-        for c in range(2, NCLUS):
+        for c in range(2, self.nclus):
             run = run + 1 if self.fat_get(c) == 0 else 0
             if run == n:
                 first = c - n + 1
                 for i in range(n):
-                    self.fat_set(first + i, first + i + 1 if i < n - 1 else 0xfff)
+                    self.fat_set(first + i, first + i + 1 if i < n - 1 else self.eoc)
                 return first
         raise SystemExit("FD の空きが足りません")
 
     def cl_off(self, c):
-        return (DATA_SEC + c - 2) * SEC
+        return self.base_off + (self.data_sec + c - 2) * self.sec
 
     # ---- ディレクトリ ----
     def dir_slots(self, dcl):
         """ディレクトリの 32 バイトの枠の位置の一覧（dcl=0 はルート）"""
         if dcl == 0:
-            base = ROOT_SEC * SEC
-            return [base + i * 32 for i in range(ROOT_ENT)]
-        return [self.cl_off(c) + i * 32 for c in self.chain(dcl) for i in range(SEC // 32)]
+            base = self.base_off + self.root_sec * self.sec
+            return [base + i * 32 for i in range(self.root_ent)]
+        return [self.cl_off(c) + i * 32 for c in self.chain(dcl) for i in range(self.sec // 32)]
 
     def entries(self, dcl):
         for off in self.dir_slots(dcl):
@@ -116,7 +137,7 @@ class Fd:
         if not hit:
             raise SystemExit(f"ベースにありません: {path}")
         _, attr, c, size, _ = hit
-        buf = b"".join(self.d[self.cl_off(x):self.cl_off(x) + SEC] for x in self.chain(c))
+        buf = b"".join(self.d[self.cl_off(x):self.cl_off(x) + self.sec] for x in self.chain(c))
         return bytes(buf[:size])
 
     def _free_slot(self, dcl):
@@ -124,14 +145,14 @@ class Fd:
             if self.d[off] in (0, 0xe5):
                 return off
         if dcl == 0:
-            raise SystemExit(f"ルートディレクトリがいっぱいです（{ROOT_ENT} 個まで）")
+            raise SystemExit(f"ルートディレクトリがいっぱいです（{self.root_ent} 個まで）")
         # サブディレクトリは、空いているクラスタを 1 つ継ぎ足して広げる
         last = self.chain(dcl)[-1]
-        for c in range(2, NCLUS):
+        for c in range(2, self.nclus):
             if self.fat_get(c) == 0:
                 self.fat_set(last, c)
-                self.fat_set(c, 0xfff)
-                self.d[self.cl_off(c):self.cl_off(c) + SEC] = bytes(SEC)
+                self.fat_set(c, self.eoc)
+                self.d[self.cl_off(c):self.cl_off(c) + self.sec] = bytes(self.sec)
                 return self.cl_off(c)
         raise SystemExit("FD の空きが足りません")
 
@@ -160,10 +181,10 @@ class Fd:
         dcl, name, hit = self.lookup(path)
         if hit:
             raise SystemExit(f"同じ名前がもうあります: {path}")
-        n = max(1, -(-len(data) // SEC))
+        n = max(1, -(-len(data) // self.sec))
         c = self.alloc(n) if data else 0
         for i in range(n if data else 0):
-            chunk = data[i * SEC:(i + 1) * SEC]
+            chunk = data[i * self.sec:(i + 1) * self.sec]
             self.d[self.cl_off(c + i):self.cl_off(c + i) + len(chunk)] = chunk
         self._put_entry(dcl, name, 0x20, c, len(data))
 
@@ -175,7 +196,7 @@ class Fd:
         if hit:
             return hit[2]
         c = self.alloc(1)
-        self.d[self.cl_off(c):self.cl_off(c) + SEC] = bytes(SEC)
+        self.d[self.cl_off(c):self.cl_off(c) + self.sec] = bytes(self.sec)
         self._put_entry(dcl, name, 0x10, c, 0)
         # . と ..
         dot = b".       " + b"   " + bytes([0x10]) + bytes(10) + struct.pack("<HHHI", 0, 0, c, 0)
@@ -184,7 +205,61 @@ class Fd:
         return c
 
     def free_bytes(self):
-        return sum(1 for c in range(2, NCLUS) if self.fat_get(c) == 0) * SEC
+        return sum(1 for c in range(2, self.nclus) if self.fat_get(c) == 0) * self.sec
+
+
+# ---- SASI の HDD（WebX68k の fat.ts の createFormattedHdd と同じ形）----
+H_BLOCK = 256                 # パーティションの表の単位
+H_PART_BLOCK = 8              # パーティションの始まり（ブロック）
+H_SEC = 1024
+H_TOTAL = 40960               # 40MB
+H_ROOT_ENT = 512
+H_SPF = -(-((H_TOTAL + 2) * 2) // H_SEC)
+
+
+class Hdd(Fd):
+    """Human68k の SASI の HDD。FD から Human68k を起動して、データのドライブとして使う（IPL は持たない）"""
+    sec, base_off, fat_sec, fat_len, nfats = H_SEC, H_PART_BLOCK * H_BLOCK, 1, H_SPF, 2
+    root_sec, root_ent = 1 + 2 * H_SPF, H_ROOT_ENT
+    data_sec = 1 + 2 * H_SPF + H_ROOT_ENT * 32 // H_SEC
+    nclus = H_TOTAL - (1 + 2 * H_SPF + H_ROOT_ENT * 32 // H_SEC) + 2
+    fat16 = True
+
+    def __init__(self, data):
+        self.d = bytearray(data)
+        if self.d[0x400:0x404] != b"X68K":
+            raise SystemExit("Human68k の SASI の HDD イメージではありません")
+
+    @classmethod
+    def blank(cls):
+        img = bytearray(H_PART_BLOCK * H_BLOCK + H_TOTAL * H_SEC)
+        img[0x400:0x404] = b"X68K"
+        img[0x404:0x408] = struct.pack(">I", len(img) // H_BLOCK)
+        e = 0x410
+        img[e:e + 8] = b"Human68k"                         # この名前でないと Human68k が見つけない
+        start = H_PART_BLOCK
+        img[e + 9:e + 12] = start.to_bytes(3, "big")
+        img[e + 12:e + 16] = struct.pack(">I", H_TOTAL * H_SEC // H_BLOCK)
+        p = H_PART_BLOCK * H_BLOCK
+        img[p:p + 2] = b"\x60\x00"
+        img[p + 2:p + 18] = b"Human68k HDD    "
+        img[p + 0x12:p + 0x14] = struct.pack(">H", H_SEC)
+        img[p + 0x14] = 1                                  # 1 セクタ＝1 クラスタ
+        img[p + 0x15] = 2
+        img[p + 0x16:p + 0x18] = struct.pack(">H", 1)
+        img[p + 0x18:p + 0x1a] = struct.pack(">H", H_ROOT_ENT)
+        img[p + 0x1a:p + 0x1c] = struct.pack(">H", H_TOTAL)
+        img[p + 0x1c] = 0xf8
+        img[p + 0x1d] = H_SPF
+        img[p + 510:p + 512] = b"\x55\xaa"
+        for f in range(2):
+            fo = p + (1 + f * H_SPF) * H_SEC
+            img[fo:fo + 4] = b"\xff\xf8\xff\xff"
+        return cls(img)
+
+
+def open_vol(data):
+    return Hdd(data) if len(data) > TOTAL * SEC and data[0x400:0x404] == b"X68K" else Fd(data)
 
 
 def blank_from(base):
@@ -211,7 +286,7 @@ def main(argv):
     if len(argv) >= 2 and argv[1] == "--append":
         # mkfd.py --append <イメージ> <A:のパス>=<ファイル>...  できている FD に足す（入らなければ何も書かずに失敗）
         img = argv[2]
-        fd = Fd(open(img, "rb").read())
+        fd = open_vol(open(img, "rb").read())
         for v in argv[3:]:
             dst, _, src = v.partition("=")
             with open(src, "rb") as f:
@@ -222,17 +297,40 @@ def main(argv):
         return
     if len(argv) >= 2 and argv[1] == "--get":
         # mkfd.py --get <イメージ> <A:のパス> <出力のファイル>
-        fd = Fd(open(argv[2], "rb").read())
+        fd = open_vol(open(argv[2], "rb").read())
         with open(argv[4], "wb") as f:
             f.write(fd.read(argv[3]))
         return
     if len(argv) >= 2 and argv[1] == "--list":
-        fd = Fd(open(argv[2], "rb").read())
+        fd = open_vol(open(argv[2], "rb").read())
         path = argv[3] if len(argv) > 3 else "\\"
         dcl = 0 if path.strip("\\") == "" else fd.lookup(path)[2][2]
         for name, attr, c, size, _ in fd.entries(dcl):
             print(("D" if attr & 0x10 else "F"), f"{size:8d}", name)
         print(f"空き {fd.free_bytes()} バイト")
+        return
+    if len(argv) >= 3 and argv[1] == "--hdd":
+        # mkfd.py --hdd <出力.hdf> [--add・--dir・--text ...]  40MB の SASI の HDD を作る
+        out = argv[2]
+        fd = Hdd.blank()
+        args = argv[3:]
+        i = 0
+        while i < len(args):
+            a, v = args[i], args[i + 1]
+            i += 2
+            dst, _, src = v.partition("=")
+            if a == "--add":
+                with open(src, "rb") as f:
+                    fd.write(dst, f.read())
+            elif a == "--dir":
+                add_tree(fd, dst, src)
+            elif a == "--text":
+                fd.write(dst, src.replace("\\n", "\n").replace("\n", "\r\n").encode("cp932"))
+            else:
+                raise SystemExit(f"知らない指定です: {a}")
+        with open(out, "wb") as f:
+            f.write(fd.d)
+        print(f"{out}: 空き {fd.free_bytes()} バイト")
         return
     if len(argv) < 4 or "--base" not in argv:
         print("".join(l[2:] for l in open(__file__, encoding="utf-8") if l.startswith("# ")))

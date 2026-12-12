@@ -43,5 +43,8 @@ for f in iplrom.dat cgrom.dat; do
 done
 set -- --core "$CORE" --disk "$img" --sys "$SYSD" --cpu "$mhz" --play
 [ -n "$audio" ] && set -- "$@" --audio "$audio"
+# <名前>.hdf があれば SASI の HDD としてつなぐ（Human68k では C:）
+hdd=${img%.*}.hdf
+[ -f "$hdd" ] && set -- "$@" --hdd "$hdd"
 [ -n "${X68MIDI:-}" ] && set -- "$@" --midi "$X68MIDI" --midi-type "${X68MIDITYPE:-GS}"
 exec $BIN "$@" ${X68OPTS:-}
