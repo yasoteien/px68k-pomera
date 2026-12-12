@@ -1,8 +1,8 @@
 #!/bin/sh
 # mkdeb.sh: Pomera DM250（Debian 13、armhf）用の .deb を作る。
 #
-#   ./mkdeb.sh <バージョン>            例: ./mkdeb.sh 0.1.0
-#   クロスコンパイルする時:   CROSS=arm-linux-gnueabihf- SYSROOT_LIB=/usr/lib/arm-linux-gnueabihf ./mkdeb.sh 0.1.0
+#   ./mkdeb.sh <バージョン>            例: ./mkdeb.sh 2026.12.13
+#   クロスコンパイルする時:   CROSS=arm-linux-gnueabihf- SYSROOT_LIB=/usr/lib/arm-linux-gnueabihf ./mkdeb.sh 2026.12.13
 #
 # make install の結果をそのまま .deb にまとめる。できた .deb はこのディレクトリに置く。
 #

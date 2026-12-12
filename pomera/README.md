@@ -30,9 +30,18 @@
 
 ## インストール
 
+### apt でインストールする
+
+[pomera-dm250-image](https://github.com/yasoteien/pomera-dm250-image) の SD イメージには、[pomera-kernel](https://github.com/yasoteien/pomera-kernel) の apt リポジトリが設定されています。次のコマンドでインストールでき、以後は `sudo apt upgrade` で更新されます。
+
+```bash
+sudo apt update
+sudo apt install px68k-pomera
+```
+
 ### .deb パッケージからインストールする
 
-GitHub の Releases から `px68k-pomera_<バージョン>_armhf.deb` をダウンロードし、Pomera で次のように実行します。依存するパッケージも自動でインストールされます。
+[GitHub の Releases](https://github.com/yasoteien/px68k-pomera/releases) から `px68k-pomera_<バージョン>_armhf.deb` をダウンロードし、Pomera で次のように実行します。依存するパッケージも自動でインストールされます。
 
 ```bash
 sudo apt install ./px68k-pomera_<バージョン>_armhf.deb
@@ -43,7 +52,7 @@ sudo apt install ./px68k-pomera_<バージョン>_armhf.deb
 Pomera の SD イメージには gcc が入っていないため、別の Debian 機でクロスコンパイルし、.deb パッケージにして Pomera へコピーする方法をおすすめします。armhf のクロスコンパイラ（`gcc-arm-linux-gnueabihf`・`g++-arm-linux-gnueabihf`）と、armhf 版の開発用パッケージ（`libsdl2-dev:armhf`、`libasound2-dev:armhf`、`libdrm-dev:armhf`）をインストールしてから、次のように実行します。
 
 ```bash
-git clone <このリポジトリの URL> px68k-pomera
+git clone https://github.com/yasoteien/px68k-pomera.git
 cd px68k-pomera/pomera
 CROSS=arm-linux-gnueabihf- SYSROOT_LIB=/usr/lib/arm-linux-gnueabihf ./mkdeb.sh <バージョン>
 ```
