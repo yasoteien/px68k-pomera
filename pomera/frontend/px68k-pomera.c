@@ -485,9 +485,9 @@ struct core_arg { long nframes; double frame_ms; double *tcore; };
 static float (*core_vline_frac)(void); /* コアが走査線の位置を返す（無ければ 0） */
 double midi_guest_now(void) { return guest_acc_ms + (core_vline_frac ? core_vline_frac() * (1000.0 / cur_fps) : 0); }
 /* MIDI 送信時刻の基準（実時刻 - ゲスト時刻、マイクロ秒）。--sync-display では液晶のリフレッシュレートが
- * 目標値とわずかに異なるため、実時刻とゲスト時刻の差が少しずつ広がる（約 34〜58 分で opt_midi_latency（500ms）の余裕を使い切る）。
- * そこで基準時刻をこの差に時定数 MIDI_SLEW_FRAMES フレームでゆっくり追従させ、テンポを変えずにずれだけを吸収する。
- * コアスレッドが書き込み、MIDI スレッドが読み込むので、64 ビットのアトミックな読み書きにする */
+ * 目標値とわずかに異なるため、実時刻とゲスト時刻の差が少しずつ広がる（約 34〜58 分で opt_midi_latency=500ms の余裕を使い切る）。
+ * そこでこの基準を、その時点の（実時刻 - ゲスト時刻）に MIDI_SLEW_FRAMES フレームの時定数でゆっくり追従させ、テンポを変えずにずれだけを吸収する。
+ * コアスレッドが書き込み、MIDI スレッドが読み込むので、64 ビットでアトミックに読み書きする。 */
 #define MIDI_SLEW_FRAMES 1000.0
 static int64_t midi_anchor_us;
 double midi_t0(void) { return __atomic_load_n(&midi_anchor_us, __ATOMIC_RELAXED) / 1000.0; }
