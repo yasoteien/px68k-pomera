@@ -3,6 +3,7 @@
 #   Pomera 上で:  make && sudo make install
 #   クロスコンパイル: make CROSS=arm-linux-gnueabihf- SYSROOT_LIB=/usr/lib/arm-linux-gnueabihf
 #   インストール先を変える: make install PREFIX=/usr/local DESTDIR=...
+#   68000 コアは Cyclone（ARM アセンブラ）。C68K にする時: make CYCLONE=0 ／ CYCLONE=0 ./mkdeb.sh <バージョン>
 #
 # Copyright (C) 2026 yasoteien. GPL-2.0（リポジトリの COPYING）。
 
@@ -11,6 +12,7 @@ SYSROOT_LIB ?=
 PREFIX ?= /usr
 DESTDIR ?=
 JOBS ?= 4
+CYCLONE ?= 1
 
 LIBDIR := $(PREFIX)/lib/px68k-pomera
 BINDIR := $(PREFIX)/bin
@@ -20,7 +22,7 @@ TOP := ..
 all: core frontend
 
 core:
-	$(MAKE) -C $(TOP) -f Makefile.libretro platform=pomera CC=$(CROSS)gcc CXX=$(CROSS)g++ -j$(JOBS)
+	$(MAKE) -C $(TOP) -f Makefile.libretro platform=pomera CYCLONE=$(CYCLONE) CC=$(CROSS)gcc CXX=$(CROSS)g++ -j$(JOBS)
 
 frontend:
 	$(MAKE) -C frontend CC=$(CROSS)gcc SYSROOT_LIB=$(SYSROOT_LIB)
@@ -35,6 +37,10 @@ install: all
 	for f in x68 x68-get; do sed 's|/usr/lib/px68k-pomera|$(LIBDIR)|' scripts/$$f > $(DESTDIR)$(BINDIR)/$$f; chmod 755 $(DESTDIR)$(BINDIR)/$$f; done
 	install -m 644 $(wildcard README.md MANUAL.md) $(TOP)/COPYING $(DESTDIR)$(DOCDIR)/
 	install -m 644 $(TOP)/fmgen/readme.txt $(DESTDIR)$(DOCDIR)/fmgen-readme.txt
+ifeq ($(CYCLONE),1)
+	install -m 644 $(TOP)/m68000/cyclone/README.md $(DESTDIR)$(DOCDIR)/cyclone-README.md
+	install -m 644 $(TOP)/m68000/cyclone/License.txt $(DESTDIR)$(DOCDIR)/cyclone-License.txt
+endif
 
 clean:
 	$(MAKE) -C $(TOP) -f Makefile.libretro platform=pomera clean

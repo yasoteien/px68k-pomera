@@ -2347,7 +2347,9 @@ static void WinX68k_Exec(void)
       }
 
       {
-#if defined (HAVE_CYCLONE)
+#if defined (M68K_LOCKSTEP)
+         m68k_lockstep_execute(n);	/* 検証用（m68000/m68k_lockstep.c）。普段の物には入らない */
+#elif defined (HAVE_CYCLONE)
          m68000_execute(n);
 #elif defined (HAVE_C68K)
          C68k_Exec(&C68K, n);
