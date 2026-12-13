@@ -1,5 +1,5 @@
 #!/bin/sh
-# x68-get: X68000 のフリーソフト（ゲーム・RC-System・SX-WINDOW）を配布元からダウンロードして、起動できる FD イメージにする。
+# x68-get: X68000 のフリーソフト（ゲーム・RC-System）とシャープが無償公開したソフトを配布元からダウンロードして、起動可能な FD・HDD イメージを作成する。
 #
 #   x68-get list            ダウンロード可能なソフト一覧
 #   x68-get <名前>...       ダウンロードして作成する（例: x68-get ch68 sion4）
@@ -42,8 +42,19 @@ keepdocs() { # keepdocs <名前> <ディレクトリ> → 説明書（*.DOC・*.
 	mkdir -p "$X68_HOME/docs/$1"
 	find "$2" -maxdepth 3 -type f \( -iname '*.doc' -o -iname '*.txt' -o -iname '*.man' \) -exec cp {} "$X68_HOME/docs/$1/" \;
 }
+sha256() { if command -v sha256sum >/dev/null 2>&1; then sha256sum "$1"; else shasum -a 256 "$1"; fi | cut -d' ' -f1; }
+fetchsum() { # fetchsum <URL> <SHA-256>: fetch と同じ。中身が確かめた時と同じかを照合する（配布元で差し替えられた時に気付くため）
+	f=$(fetch "$1") || return 1
+	if [ "$(sha256 "$f")" != "$2" ]; then
+		rm -f "$f"; echo "x68-get: ダウンロードしたファイルの SHA-256 ハッシュ値が一致しません（配布元で更新された可能性があります）: $1" >&2; return 1
+	fi
+	echo "$f"
+}
 finish() { # finish <名前> <起動用 FD>: ソフトの終了時に電源を切るようにし（エミュレータも終了する）、名前だけで起動できるスクリプトを配置する
 	$MKFD --add-poweroff "$2" "$POWEROFF" >/dev/null || echo "$1: 自動電源断（POWEROFF.R）を追加できませんでした（FD の空き容量不足）" >&2
+	launcher "$1"
+}
+launcher() { # launcher <名前>: 名前だけで起動できるスクリプトを配置する
 	mkdir -p "$BINDIR"
 	if [ -e "$BINDIR/$1" ] && ! grep -q "x68-get が作った" "$BINDIR/$1" 2>/dev/null; then
 		echo "$1: $BINDIR/$1 が既にあるので、起動スクリプトは作成しません（x68 $1 で起動）" >&2
@@ -133,6 +144,86 @@ get_sxwindow() { # シャープが無償公開した SX-WINDOW ver3.1（シス�
 	keepdocs sxwindow "$w"
 	finish sxwindow "$X68_HOME/games/sxwindow_a.xdf"
 }
+# ---- シャープが無償公開した開発環境（C Compiler PRO-68K ver2.1 と Workroom SX-68K）----
+# 3 枚組の XC はドライブ 2 台では同時に入らない（CC.X はディスク 2、AS.X・LK.X はディスク 1）ため、
+# XC の取扱説明書の HD 用の構成（ETC\HD.BAT）に合わせて SASI HDD の C:\XC にまとめ、FD から起動して PATH などを設定する。
+# 入力はディスクイメージ版だけを使い、ファイルは mkfd.py でイメージから名前のバイト列のまま写す。
+SHARP=$RETRO/sharp
+xc_unpack() { # XC の 3 枚（2000/04/15 版のディスクイメージ版）と修正パッチを取得・展開する。XC1・XC2・XC3・XCMATH・XCMOUSE・XCPATCH を設定する
+	a=$(fetchsum $SHARP/xc21/XC2101I.LZH 0acaa787355c742456837bff27f467f9ff48cd3bae7d33c38586caf5696e18fb) || return 1; w=$(unpack "$a") || return 1; XC1=$(firstimg "$w")
+	a=$(fetchsum $SHARP/xc21/XC2102I.LZH 911068692ecdf6270a1a32ecfb77a0ec1c6d799e593a44199797534f96aa443a) || return 1; w=$(unpack "$a") || return 1; XC2=$(firstimg "$w")
+	a=$(fetchsum $SHARP/xc21/XC2103I.LZH 4a76789b31511bc96bc966d0e6b99b6fd629623de5248d5bb7d9ec8f414bb8d8) || return 1; w=$(unpack "$a") || return 1; XC3=$(firstimg "$w")
+	[ -n "$XC1" ] && [ -n "$XC2" ] && [ -n "$XC3" ] || return 1
+	# 無償公開された XC システムディスク 2（2000/04/15）は INCLUDE\MATH.H と MOUSE.H が壊れている。
+	# M.Kamada 氏の修正パッチ XC2102A.LZH の、壊れていない本来の MATH.H・MOUSE.H で置き換える（パッチの説明書の手順）。
+	# 置き換えた後の XC は、修正版のディスク 2（2002/04/01）とすべてのファイルが一致する
+	a=$(fetchsum $SHARP/xc21/xc2102a/XC2102A.LZH 70cafb4611df68829dd7b7e73614c3e9c6d355fd89d9fc5ae0ccf039834065dc) || return 1; XCPATCH=$(unpack "$a") || return 1
+	XCMATH=$(find "$XCPATCH" -maxdepth 1 -iname math.h | head -1); XCMOUSE=$(find "$XCPATCH" -maxdepth 1 -iname mouse.h | head -1)
+	if [ "$(sha256 "$XCMATH")" != 956eb52af9374e64517736850b8ba5cf940b26f2dc463949d58a7e620db810a8 ] ||
+	   [ "$(sha256 "$XCMOUSE")" != 1ea31390f81532b386b3a3bfd34077e555229b23bc196f7437ffc14582dfe744 ]; then
+		echo "x68-get: 修正パッチの MATH.H・MOUSE.H の SHA-256 ハッシュ値が一致しません" >&2; return 1
+	fi
+}
+mkhdd_xc() { # mkhdd_xc <出力.hdf> [mkfd の追加の引数...]: C:\XC に XC（修正パッチ適用済み）、C:\WORK に例題の HELLO.C を置いた HDD イメージを作る
+	out=$1; shift
+	h="$X68_HOME/dl/hello.c"
+	printf '%s\r\n' '/* HELLO.C: XC sample.  CC HELLO.C  makes HELLO.X */' '#include <stdio.h>' '#include <math.h>' '' \
+		'int main(void)' '{' '	printf("Hello, X68000!\n");' '	printf("sqrt(2) = %f\n", sqrt(2.0));' '	return 0;' '}' > "$h"
+	$MKFD --hdd "$out" --image "\\XC=$XC1" --image "\\XC=$XC2" --image "\\XC=$XC3" \
+		--replace "\\XC\\INCLUDE\\MATH.H=$XCMATH" --replace "\\XC\\INCLUDE\\MOUSE.H=$XCMOUSE" \
+		--mkdir '\TMP' --add "\\WORK\\HELLO.C=$h" "$@" >/dev/null
+}
+# 環境変数は XC の ETC\HD.BAT が作る AUTOEXEC.BAT と同じく、PATH と SET で設定する（CONFIG.SYS の ENVSET で読ませる STARTUP.ENV は反映されなかった）
+keephdd() { # keephdd <HDD イメージ>: 既にあれば作り直さない（C:\WORK のソースや、インストールしたツールを消さないため）
+	[ -s "$1" ] || return 1
+	echo "$(basename "$1"): 既に存在するため再作成しません（中のファイルを残すため）。再作成する場合は削除してから再実行してください" >&2
+}
+XCENV='SET include=C:\XC\INCLUDE\nSET lib=C:\XC\LIB\nSET cc=C:\XC\CC\nSET temp=C:\TMP\n'
+get_xc() { # C Compiler PRO-68K ver2.1（XC）。HDD イメージ xc.hdf（C:）と起動用 FD xc.xdf
+	xc_unpack || return 1
+	keephdd "$X68_HOME/games/xc.hdf" || mkhdd_xc "$X68_HOME/games/xc.hdf" || return 1
+	$MKFD "$X68_HOME/games/xc.xdf" --base "$HUMAN" --sys --base-file '\SYS\FLOAT2.X' \
+		--text '\CONFIG.SYS=FILES     = 30\nBUFFERS   = 20 1024\nLASTDRIVE = Z:\nDEVICE    = \SYS\FLOAT2.X\n' \
+		--text "\\AUTOEXEC.BAT=ECHO OFF\\nPATH A:\\;C:\\XC\\BIN;C:\\XC\\CC;C:\\XC\\BASIC2\\n$XCENV"'C:\nCD \WORK\nPROMPT $P$G\nECHO C Compiler PRO-68K ver2.1（XC）\nECHO 例: CC HELLO.C で HELLO.X を作り、HELLO で実行します\nECHO 終了するときは POWEROFF と入力します\n' \
+		--add "\\POWEROFF.R=$POWEROFF" >/dev/null || return 1
+	keepdocs xc "$(dirname "$XC1")"; keepdocs xc "$XCPATCH"
+	launcher xc   # プロンプトで作業するので、AUTOEXEC.BAT の末尾に POWEROFF は足さない
+}
+get_sxkit() { # Workroom SX-68K（SX-WINDOW 開発キット）。XC と SX-WINDOW ver3.1 も使う。HDD イメージ sxkit.hdf と起動用 FD sxkit.xdf・sxkit_b.xdf
+	xc_unpack || return 1
+	a=$(fetchsum $SHARP/sxwindow/SXWN311I.LZH 7a7aedcceff3a039a6e6b17d9d3d68bc3320e65ad23086435a14a0cbbe1f24e7) || return 1; w=$(unpack "$a") || return 1; sx1=$(firstimg "$w")
+	a=$(fetchsum $SHARP/sxwindow/SXWN312I.LZH c0a227419cc6930af811e0d4909b5b342f9103d817b02c459db3aacf6a80b65a) || return 1; w=$(unpack "$a") || return 1; sx2=$(firstimg "$w")
+	a=$(fetchsum $SHARP/workroom_sx68k/SXWORK1I.LZH 16e7d7fb78256ad4e0beb40d7c6b1a0381c40e947d1f3400f71e852cf57fe590) || return 1; w1=$(unpack "$a") || return 1
+	a=$(fetchsum $SHARP/workroom_sx68k/SXWORK2I.LZH a670a7c1760d23b47e506a477a3cc8ce453da1bf0860ded8f64e746052c5e592) || return 1; w2=$(unpack "$a") || return 1
+	a=$(fetchsum $SHARP/workroom_sx68k/SXWORK3I.LZH 6e873bea2379407068b4b4f0d3ecf5ccb8ae9b7280e8320f84bb63bc88a39430) || return 1; w3=$(unpack "$a") || return 1
+	wi1=$(firstimg "$w1"); [ -n "$sx1" ] && [ -n "$sx2" ] && [ -n "$wi1" ] || return 1
+	# 開発キットの INCLUDE・LIB は XC の INCLUDE・LIB に合わせ、開発ツール・サンプルは C:\SXKIT に置く（開発キットの INST.BAT の HD への組み込みと同じ置き方）
+	keephdd "$X68_HOME/games/sxkit.hdf" || mkhdd_xc "$X68_HOME/games/sxkit.hdf" --image "\\XC\\INCLUDE=$wi1::\\INCLUDE" --image "\\XC\\LIB=$wi1::\\LIB" \
+		--image "\\SXKIT=$wi1" --image "\\SXKIT=$(firstimg "$w2")" --image "\\SXKIT=$(firstimg "$w3")" || return 1
+	# 起動用 FD は SX-WINDOW のシステムディスクを元にし、SX-WINDOW を自動では起動せず Human68k のプロンプトで止める
+	# （開発キットの AUTOEXEC.BAT と同じく、SX で SX-WINDOW、SDB で SX デバッガを起動する）。
+	# SDB.X は SX-WINDOW を sxwdb の名前で起動するので、開発キットの INST.BAT と同じく SXWIN.X を SXWDB.X として置く
+	sxwdb="$X68_HOME/dl/sxkit_sxwdb.x"; $MKFD --get "$sx1" '\SHELL\SXWIN.X' "$sxwdb" || return 1
+	$MKFD "$X68_HOME/games/sxkit.xdf" --base "$sx1" --sys --image "\\=$sx1" \
+		--replace-text '\CONFIG.SYS=FILES     = 64\nBUFFERS   = 20 1024\nVERIFY    = OFF\nBREAK     = OFF\nLASTDRIVE = Z:\nUSKCG     = \SHELL\USKCG.SYS\nDEVICE    = \SYS\RSDRV.SYS\nDEVICE    = \SYS\FDDEVICE.X\nDEVICE    = \SYS\FLOAT2.X\nDEVICE    = \SYS\ASK68K.SYS /DB:\X68K.DIC /E\ASK\ENV1.ASK\nDEVICE    = \SYS\FSX.X\n' \
+		--text "\\AUTOEXEC.BAT=ECHO OFF\\nPATH A:\\;A:\\SHELL;A:\\SYS;C:\\SXKIT\\開発ツール;C:\\SXKIT\\ETC;C:\\XC\\BIN;C:\\XC\\CC\\n${XCENV}SET MAKEFILES=C:\\SXKIT\\開発ツール\\MAKEDEF.XC\\n"'C:\nCD \SXKIT\nPROMPT $P$G\nECHO Workroom SX-68K（SX-WINDOW 開発キット）\nECHO SX と入力すると SX-WINDOW、SDB と入力すると SX デバッガが起動します\nECHO 終了するときは POWEROFF と入力します\n' \
+		--text '\SX.BAT=BREAK OFF\nFSX.X > NUL\nSXWIN.X\n' --text '\SDB.BAT=FSX.X > NUL\nSDB.X\n' --add "\\SHELL\\SXWDB.X=$sxwdb" \
+		--add "\\POWEROFF.R=$POWEROFF" >/dev/null || return 1
+	cp "$sx2" "$X68_HOME/games/sxkit_b.xdf"   # ドライブ 1 には SX-WINDOW のアプリケーションディスク 1
+	printf '%s\n%s\n' "$X68_HOME/games/sxkit.xdf" "$X68_HOME/games/sxkit_b.xdf" > "$X68_HOME/games/sxkit.m3u"
+	keepdocs sxkit "$w1"
+	launcher sxkit
+}
+get_sxtools() { # SX-WINDOW 開発キット用ツール集。sxkit と同じ起動用 FD・HDD で、ドライブ 1 にツール集の FD を入れる
+	[ -s "$X68_HOME/games/sxkit.hdf" ] || get_sxkit || return 1
+	a=$(fetchsum $SHARP/workroom_tools/SXTOOLSI.LZH a97abba9d913342ceccd23a0d7744d445069f6d091e712d2d87801d95f1bb870) || return 1; w=$(unpack "$a") || return 1
+	# ツール集のファイルは圧縮されていて（名前の末尾が @）、SX-WINDOW 上のインストーラ（ｲﾝｽﾄｰﾗ.X）で HDD へ組み込む。FD はそのまま渡す
+	cp "$(firstimg "$w")" "$X68_HOME/games/sxtools.xdf"
+	printf '%s\n%s\n' "$X68_HOME/games/sxkit.xdf" "$X68_HOME/games/sxtools.xdf" > "$X68_HOME/games/sxtools.m3u"
+	ln -sf sxkit.hdf "$X68_HOME/games/sxtools.hdf"   # x68 は <名前>.hdf を C: につなぐ。sxkit と同じ HDD を使う
+	keepdocs sxtools "$w"
+	launcher sxtools
+}
 get_rc() { # get_rc [曲データディレクトリ]
 	a=$(fetch $RETRO/sound/rc/rcsystem/rc3013.Lzh) || return 1; w=$(unpack "$a")
 	b=$(fetch $RETRO/sound/rc/rcsystem/conv3013.Lzh) || return 1; v=$(unpack "$b") && [ -n "$v" ] || return 1
@@ -156,7 +247,7 @@ get_rc() { # get_rc [曲データディレクトリ]
 	fi
 }
 
-NAMES="ch68 otoko sion2 sion4 karatedo jong otoko_g7 greversi sxwindow"
+NAMES="ch68 otoko sion2 sion4 karatedo jong otoko_g7 greversi sxwindow xc sxkit sxtools"
 case "${1:-}" in
 	""|-h|--help) sed -n '2,12p' "$0" | sed 's/^# \{0,1\}//'; exit 0;;
 	list)
@@ -170,6 +261,9 @@ karatedo   空手道（格闘、要ジョイスティック）
 jong       じょんぐ（麻雀、マウスで操作）
 rc         RC-System（MIDI 演奏）。x68-get rc <曲データディレクトリ> で曲も入れる（起動は rcsystem）
 sxwindow   SX-WINDOW ver3.1（シャープが無償公開したウインドウシステム、マウスで操作）
+xc         C Compiler PRO-68K ver2.1（XC。修正パッチを適用して HDD イメージ xc.hdf の C:\XC に置く）
+sxkit      Workroom SX-68K（SX-WINDOW 開発キット。XC と SX-WINDOW も自動でダウンロードし、HDD イメージ sxkit.hdf を作成する）
+sxtools    SX-WINDOW 開発キット用ツール集（FD イメージを用意する。sxkit の環境で SX-WINDOW 上のインストーラから HDD にインストールして使う）
 greversi   ごーじゃすリバーシ（約 12MB。HDD イメージ greversi.hdf を作る）
 EOF
 		exit 0;;
