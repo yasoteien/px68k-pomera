@@ -13,7 +13,8 @@ INCFLAGS 		+= -I$(CORE_DIR)/x68k \
 SOURCES_C 		+= \
 				$(CORE_DIR)/m68000/m68000.c
 
-# CYCLONE=1: 68000 コアを Cyclone（ARM アセンブラ、32 ビットの ARM 専用）にする。既定は C68K。
+# CYCLONE=1: 68000 コアを Cyclone（ARM アセンブラ、32 ビットの ARM 専用）にする。
+# platform=pomera の時だけ既定で 1（Makefile.libretro）。ほかの platform の既定は C68K。
 # Cyclone は GPL-2.0 を選んで使う（m68000/cyclone/README.md）
 ifeq ($(CYCLONE),1)
 FLAGS 			+= -DHAVE_CYCLONE
