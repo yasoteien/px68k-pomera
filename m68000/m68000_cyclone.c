@@ -52,38 +52,131 @@ int m68000_current_icount(void)
 	メモリの読み書き
 --------------------------------------------------------*/
 
-/* Cyclone は値の上位ビットを掃除せずに渡す事があるので、引数は 32 ビットで受けてここで切る */
+/* Cyclone は値の上位ビットを掃除せずに渡す事があるので、引数は 32 ビットで受けてここで切る。
+ *
+ * メイン RAM（$000000〜$BFFFFF）は、ここで直接読み書きする。mem_wrap.c の cpu_readmem24・cpu_writemem24 などが
+ * メイン RAM に対して行う事（MEM はワードごとにバイトを入れ替えて持つ。ワードの読み書きは BusErrFlag を 0 にする）
+ * と同じで、呼び出しを 1 段減らし、レジスタの退避が要らない形にするための物。使える条件は mem_wrap.c の
+ * MEM_RAM_FAST と同じ（WebX68k の監視のフックが無く、リトルエンディアン）。それ以外の番地は mem_wrap.c に任せる */
+#if defined(PX68K_NO_WEBX68K_HOOKS) && !defined(MSB_FIRST)
+#define CYC_RAM_FAST 1
+typedef uint16_t __attribute__((may_alias)) cyc_u16;
+#define CYC_RAM_END 0x00c00000
+#endif
 
-static unsigned int cyc_read8(unsigned int a)
+#define CYC_NOINLINE __attribute__((noinline))
+
+static CYC_NOINLINE unsigned int cyc_read8_io(unsigned int a)
 {
 	return cpu_readmem24(a);
 }
 
-static unsigned int cyc_read16(unsigned int a)
+static CYC_NOINLINE unsigned int cyc_read16_io(unsigned int a)
 {
 	return cpu_readmem24_word(a);
 }
 
-static unsigned int cyc_read32(unsigned int a)
+static CYC_NOINLINE unsigned int cyc_read32_io(unsigned int a)
 {
 	unsigned int v = cpu_readmem24_word(a) << 16;
 	return v | (cpu_readmem24_word(a + 2) & 0xffff);
 }
 
-static void cyc_write8(unsigned int a, unsigned int d)
+static CYC_NOINLINE void cyc_write8_io(unsigned int a, unsigned int d)
 {
 	cpu_writemem24(a, d & 0xff);
 }
 
-static void cyc_write16(unsigned int a, unsigned int d)
+static CYC_NOINLINE void cyc_write16_io(unsigned int a, unsigned int d)
 {
 	cpu_writemem24_word(a, d & 0xffff);
 }
 
-static void cyc_write32(unsigned int a, unsigned int d)
+static CYC_NOINLINE void cyc_write32_io(unsigned int a, unsigned int d)
 {
 	cpu_writemem24_word(a, d >> 16);
 	cpu_writemem24_word(a + 2, d & 0xffff);
+}
+
+static unsigned int cyc_read8(unsigned int a)
+{
+#ifdef CYC_RAM_FAST
+	uint32_t m = a & 0x00ffffff;
+	if (m < CYC_RAM_END)
+		return MEM[m ^ 1];
+#endif
+	return cyc_read8_io(a);
+}
+
+static unsigned int cyc_read16(unsigned int a)
+{
+#ifdef CYC_RAM_FAST
+	uint32_t m = a & 0x00ffffff;
+	if (!(a & 1) && m < CYC_RAM_END)
+	{
+		BusErrFlag = 0;
+		return *(const cyc_u16 *)(MEM + m);
+	}
+#endif
+	return cyc_read16_io(a);
+}
+
+static unsigned int cyc_read32(unsigned int a)
+{
+#ifdef CYC_RAM_FAST
+	uint32_t m = a & 0x00ffffff;
+	if (!(a & 1) && m < CYC_RAM_END - 2)
+	{
+		const cyc_u16 *p = (const cyc_u16 *)(MEM + m);
+		BusErrFlag = 0;
+		return ((unsigned int)p[0] << 16) | p[1];
+	}
+#endif
+	return cyc_read32_io(a);
+}
+
+static void cyc_write8(unsigned int a, unsigned int d)
+{
+#ifdef CYC_RAM_FAST
+	uint32_t m = a & 0x00ffffff;
+	if (m < CYC_RAM_END)
+	{
+		BusErrFlag   = 0;
+		MEM[m ^ 1] = (uint8_t)d;
+		return;
+	}
+#endif
+	cyc_write8_io(a, d);
+}
+
+static void cyc_write16(unsigned int a, unsigned int d)
+{
+#ifdef CYC_RAM_FAST
+	uint32_t m = a & 0x00ffffff;
+	if (!(a & 1) && m < CYC_RAM_END)
+	{
+		BusErrFlag = 0;
+		*(cyc_u16 *)(MEM + m) = (uint16_t)d;
+		return;
+	}
+#endif
+	cyc_write16_io(a, d);
+}
+
+static void cyc_write32(unsigned int a, unsigned int d)
+{
+#ifdef CYC_RAM_FAST
+	uint32_t m = a & 0x00ffffff;
+	if (!(a & 1) && m < CYC_RAM_END - 2)
+	{
+		cyc_u16 *p = (cyc_u16 *)(MEM + m);
+		BusErrFlag = 0;
+		p[0]       = (uint16_t)(d >> 16);
+		p[1]       = (uint16_t)d;
+		return;
+	}
+#endif
+	cyc_write32_io(a, d);
 }
 
 /*--------------------------------------------------------
