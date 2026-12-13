@@ -11,8 +11,8 @@ static uint8_t	RTC_Regs[2][16];
 static uint8_t	RTC_Bank  = 0;
 static int RTC_Timer1    = 0;
 static int RTC_Timer16   = 0;
-/* Pomera: 時刻を取り直す印。RTC_Timer が 1/16 秒（エミュレータの時間）ごとに立てる。
- * ステートセーブには入れない（形式を変えないため） */
+/* Pomera: 時刻を取り直すフラグ。RTC_Timer が 1/16 秒（エミュレータの時間）ごとに立てる。
+ * セーブステートには含めない（形式を変えないため） */
 static int RTC_HostStale = 1;
 
 int RTC_StateAction(StateMem *sm, int load, int data_only)
@@ -45,7 +45,7 @@ void RTC_Init(void)
 uint8_t FASTCALL RTC_Read(uint32_t adr)
 {
    /* Pomera: パネル表示の時計などで連続して読まれる（RCP のパネルで 1 フレームに約 400 回）。
-    * Pomera では vDSO の時刻の関数が無効で、time() は毎回システムコールになる。
+    * Pomera では vDSO の時刻関数が無効で、time() は毎回システムコールになる。
     * そこで時刻は 1/16 秒（エミュレータの時間）に 1 回だけ取り直し、localtime は秒が変わった時だけ呼ぶ */
    static time_t last_t = (time_t)-1;
    static struct tm last_tm;

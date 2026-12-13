@@ -204,12 +204,12 @@ static long frames_dropped; /* 描画側が取得する前に上書きされた�
 #define QN 4
 static uint16_t *qbuf[QN]; static unsigned qw_[QN], qh_[QN];
 static volatile unsigned long q_w, q_r; static long q_drops, q_repeats;
-/* キューのスロットへは、前にそのスロットへ写してからコアが描いた行だけを写す（全面の写しは 768×512 で約 2ms かかる）。
- * コアが px68k_take_drawn_lines を持たない時、画面の大きさ・番地が変わった時は、全面を写す */
+/* キューのスロットへは、前回そのスロットへコピーしてからコアが描いた行だけをコピーする（全面のコピーは 768×512 で約 2ms かかる）。
+ * コアが px68k_take_drawn_lines を持たない時や、画面のサイズ・アドレスが変わった時は、全面をコピーする */
 static void (*core_take_drawn)(uint8_t *out, unsigned n);
 static uint8_t q_stale[QN][1024]; static int q_valid[QN];
 static const void *q_src; static unsigned q_srcw, q_srch; static size_t q_srcpitch;
-static long q_rows_copied, q_verify_bad; static int q_verify = -1; /* X68VERIFYQ=1: 写した後にスロット全体を元と比べる（試験用） */
+static long q_rows_copied, q_verify_bad; static int q_verify = -1; /* X68VERIFYQ=1: コピーした後にスロット全体を元と比べる（検証用） */
 
 static void video_cb(const void *d, unsigned w, unsigned h, size_t pitch)
 {
@@ -218,7 +218,7 @@ static void video_cb(const void *d, unsigned w, unsigned h, size_t pitch)
    if (opt_threaded) {
       if (vcount++ % opt_copy_every) return; /* N フレームに 1 回だけコピーする */
       if (opt_sync_display) {
-         /* 描いた行の印は、写さないコマの分もすべてのスロットにためる */
+         /* 描いた行のフラグは、コピーしないフレームの分もすべてのスロットにためる */
          if (d != q_src || w != q_srcw || h != q_srch || pitch != q_srcpitch || !core_take_drawn || h > 1024) {
             memset(q_valid, 0, sizeof q_valid); q_src = d; q_srcw = w; q_srch = h; q_srcpitch = pitch;
          }
@@ -295,7 +295,7 @@ static void *audio_thread(void *p)
    int16_t buf[(PER * 2) * 2];
    while (!audio_quit && ring_w - ring_r < START) usleep(1000);
    double last_rep = now_ms(); long dropped = 0, inserted = 0, prev_starve = 0;
-   /* 出力先が null の時は書き込みがすぐ返るので、書いた量に合わせて時計で待つ（待たないと、このスレッドが CPU1 を使い切る） */
+   /* 出力先が null の時は書き込みがすぐ返るので、書いた量に相当する時間だけ待つ（待たないと、このスレッドが CPU1 を使い切る） */
    const int pace_null = snd_pcm_type(pcm) == SND_PCM_TYPE_NULL;
    const double null_t0 = now_ms(); unsigned long null_frames = 0;
    while (!audio_quit && !core_done) { /* エミュレータ停止後のアンダーランは数えない */
@@ -360,8 +360,8 @@ static volatile uint16_t pad_bits[2];
 static int kbd_fd = -1;
 static volatile int want_quit;
 
-/* SIGTERM・SIGINT・SIGHUP を受けたら、普段の終了の道で終わる（液晶のリフレッシュレートを元に戻すため）。
- * ハンドラーの中では旗を立てるだけにする（非同期シグナル安全）。SA_RESETHAND なので、2 度目のシグナルではすぐ終わる */
+/* SIGTERM・SIGINT・SIGHUP を受けたら、通常の終了処理で終わる（液晶のリフレッシュレートを元に戻すため）。
+ * ハンドラの中ではフラグを立てるだけにする（非同期シグナル安全）。SA_RESETHAND なので、2 度目のシグナルではすぐ終わる */
 static void on_quit_signal(int sig)
 {
    (void)sig;
@@ -867,7 +867,7 @@ int main(int argc, char **argv)
       if (ft_cb) ft_cb(ft_ref); /* 1 フレーム分の時間を渡す（RetroArch の固定フレームステップと同じ） */
       retro_run();
       double b = now_ms();
-      if (opt_headless && opt_threaded && opt_sync_display) q_r = q_w; /* 画面なし: 描画側の代わりにキューを空ける（写しを本番と同じく毎コマ行う） */
+      if (opt_headless && opt_threaded && opt_sync_display) q_r = q_w; /* 画面なし: 描画側の代わりにキューを空ける（コピーを本番と同じく毎フレーム行う） */
       if (!opt_headless) {
          SDL_Event e;
          while (SDL_PollEvent(&e)) if (e.type == SDL_QUIT || (e.type == SDL_KEYDOWN && e.key.keysym.sym == SDLK_ESCAPE)) quit = 1;

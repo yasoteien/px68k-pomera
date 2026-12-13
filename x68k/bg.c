@@ -300,11 +300,11 @@ typedef struct SPRITECTRLTBL SPRITECTRLTBL_T;
  * Y の判定 (VLINEBG - BG_VLINE + 16 - (posy & 0x3ff)) <= 15（uint32）は、
  * key = VLINEBG - BG_VLINE + 16 とすると posy <= key <= posy + 15 と同じなので、
  * key ごとに載るスプライトのビット（128 ビット）を持っておく。
- * 表は Sprite_Regs の書き込みのたびに差分で直す。X の判定・模様の向きなどは描く時に今の値を読む。
+ * 表は Sprite_Regs の書き込みのたびに差分で更新する。X の判定・パターンの向きなどは描く時に今の値を読む。
  */
 #define SPR_KEY_MAX	(1024 + 15)
 static uint32_t	Spr_LineMask[SPR_KEY_MAX][4];	/* key ごと: bit n = スプライト n が載る */
-static uint32_t	Spr_PriMask[4][4];		/* 優先度ごと: bit n = スプライト n の PRW */
+static uint32_t	Spr_PriMask[4][4];		/* 優先度ごと: bit n = スプライト n の PRW がその優先度 */
 static uint16_t	Spr_PosY[128];			/* 表に入れた posy & 0x3ff */
 static uint8_t	Spr_Pri[128];			/* 表に入れた PRW & 3 */
 static const uint32_t Spr_NoMask[4] = { 0, 0, 0, 0 };
@@ -358,7 +358,7 @@ static void Sprite_RebuildLists(void)
 	}
 }
 
-/* その走査線に載るスプライトのビット（4 語）を返す */
+/* その走査線に載るスプライトのビット（32 ビット × 4）を返す */
 static INLINE const uint32_t *Sprite_LineMask(void)
 {
 	uint32_t key = VLINEBG - (uint32_t)BG_VLINE + 16;
@@ -615,8 +615,8 @@ static INLINE void BG_DrawLineMcr16_ng(uint16_t BGTOP,
 
 #ifdef SPRITE_VERIFY
 /*
- * 検証用（既定では組み込まない）: 毎走査線・優先度ごとに、一覧で描いた結果と元の総当たりで描いた結果を比べる。
- * 画面には元の方の結果を残す。不一致の数は終了時に stderr へ出す。
+ * 検証用（既定では組み込まない）: 走査線ごと・優先度ごとに、一覧で描いた結果と元の総当たりで描いた結果を比べる。
+ * 画面には元の処理の結果を残す。不一致の数は終了時に stderr へ出す。
  */
 #include <stdio.h>
 static unsigned long spr_v_calls, spr_v_hits, spr_v_set_bad, spr_v_buf_bad, spr_v_drew;

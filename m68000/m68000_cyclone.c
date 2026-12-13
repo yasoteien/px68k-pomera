@@ -7,10 +7,10 @@
  * C68K と同じ動きにそろえた所:
  *  - 1 回の実行（スライス）で渡されたクロックを使い切るまで走り、行き過ぎた分は次へ持ち越さない
  *    （libretro.c は渡した分をそのまま消費した物として数える）
- *  - 割り込みの受付で、線を下げてから周辺機器のコールバックを呼ぶ
- *  - 実行中にメモリのハンドラの中で割り込みの線が上がったら、その命令の直後に受け付ける
+ *  - 割り込みの受付で、割り込み線を下げてから周辺機器のコールバックを呼ぶ
+ *  - 実行中にメモリハンドラの中で割り込み線が上がったら、その命令の直後に受け付ける
  *  - 32 ビットの読み書きは、上位ワード・下位ワードの順に 16 ビットを 2 回
- *  - 命令の読み出し元の割り当て（64KB ごと）と、PC の上位 8 ビットを無視する扱い
+ *  - 命令フェッチ先の割り当て（64KB ごと）と、PC の上位 8 ビットを無視する扱い
  *
  * Copyright (C) 2026 yasoteien. GPL-2.0（リポジトリの COPYING）。
  */
@@ -33,11 +33,11 @@ int32_t my_irqh_callback(int32_t level);
 
 /* CycloneRun の中にいる間は 1 */
 static int cyc_running;
-/* 実行中に割り込みの線が上がってスライスを切った時に、退避しておく残りクロック（C68K の CycleSup に当たる） */
+/* 実行中に割り込み線が上がってスライスを打ち切った時に、退避しておく残りクロック（C68K の CycleSup に当たる） */
 static int cyc_sup;
 
 #ifdef M68K_LOCKSTEP
-/* 検証用（m68k_lockstep.c）: 受け付けた割り込みの数と最後のベクタ番号、今の割り込みの線 */
+/* 検証用（m68k_lockstep.c）: 受け付けた割り込みの数と最後のベクタ番号、今の割り込み線 */
 int m68k_cyc_irq_taken;
 int m68k_cyc_irq_vect;
 int m68k_cyc_line;
@@ -52,12 +52,12 @@ int m68000_current_icount(void)
 	メモリの読み書き
 --------------------------------------------------------*/
 
-/* Cyclone は値の上位ビットを掃除せずに渡す事があるので、引数は 32 ビットで受けてここで切る。
+/* Cyclone は値の上位ビットをクリアせずに渡す事があるので、引数は 32 ビットで受けてここで必要な幅に切り詰める。
  *
  * メイン RAM（$000000〜$BFFFFF）は、ここで直接読み書きする。mem_wrap.c の cpu_readmem24・cpu_writemem24 などが
  * メイン RAM に対して行う事（MEM はワードごとにバイトを入れ替えて持つ。ワードの読み書きは BusErrFlag を 0 にする）
  * と同じで、呼び出しを 1 段減らし、レジスタの退避が要らない形にするための物。使える条件は mem_wrap.c の
- * MEM_RAM_FAST と同じ（WebX68k の監視のフックが無く、リトルエンディアン）。それ以外の番地は mem_wrap.c に任せる */
+ * MEM_RAM_FAST と同じ（WebX68k の監視フックが無く、リトルエンディアン）。それ以外の番地は mem_wrap.c に任せる */
 #if defined(PX68K_NO_WEBX68K_HOOKS) && !defined(MSB_FIRST)
 #define CYC_RAM_FAST 1
 typedef uint16_t __attribute__((may_alias)) cyc_u16;
@@ -180,15 +180,15 @@ static void cyc_write32(unsigned int a, unsigned int d)
 }
 
 /*--------------------------------------------------------
-	命令の読み出し元
+	命令フェッチ
 --------------------------------------------------------*/
 
 /* 命令を置けない番地（I/O など）へ飛んだ時に読ませる場所。不当命令（$4AFC）で埋めてある。
- * 68000 の不当命令の例外になる（C68K は不定の番地を読みに行く） */
+ * 68000 の不当命令例外になる（C68K は不定の番地を読みに行く） */
 #define CYC_ILLEGAL_WORDS (0x8000 + 8)
 static uint16_t cyc_illegal[CYC_ILLEGAL_WORDS];
 
-/* 24 ビットの番地から、「実際の置き場 − 68000 の番地」を返す。割り当ては C68k_Set_Fetch（m68000.c）と同じ */
+/* 24 ビットの番地から、「ホスト側のアドレス − 68000 の番地」を返す。割り当ては C68k_Set_Fetch（m68000.c）と同じ */
 static uintptr_t cyc_fetch_base(uint32_t a)
 {
 	uint32_t bank = a >> 16;
@@ -210,7 +210,7 @@ static uintptr_t cyc_fetch_base(uint32_t a)
 	return (uintptr_t)cyc_illegal - (a & 0x00ff0000);
 }
 
-/* PC が大きく動いた時に Cyclone から呼ばれる。引数と戻り値は「置き場の番地 + 68000 の PC」 */
+/* PC が大きく動いた時に Cyclone から呼ばれる。引数と戻り値は「ホスト側のベースアドレス + 68000 の PC」 */
 static unsigned int cyc_checkpc(unsigned int pc)
 {
 	uint32_t  a    = pc - (unsigned int)m68k.membase;	/* 68000 の PC（上位 8 ビットが付いている事がある） */
@@ -230,7 +230,7 @@ static int cyc_irq_callback(int level)
 {
 	int vect;
 
-	m68k.irq = 0;	/* C68K と同じく、線を下げてから周辺機器へ知らせる。残っている要求は IRQH が上げ直す */
+	m68k.irq = 0;	/* C68K と同じく、割り込み線を下げてから周辺機器へ知らせる。残っている要求は IRQH が上げ直す */
 #ifdef M68K_LOCKSTEP
 	m68k_cyc_line = 0;
 #endif
@@ -250,10 +250,10 @@ void m68000_set_irq_line(int irqline, int state)
 #ifdef M68K_LOCKSTEP
 	m68k_cyc_line = irqline;
 #endif
-	/* 実行中（メモリのハンドラか、割り込み受付のコールバックの中）に、今の割り込みマスクを越える線が
-	 * 上がった時は、残りクロックを退避してスライスを切る。今の命令が終わると CycloneRun から戻るので、
-	 * m68000_execute が残りを戻して入り直し、CycloneRun の頭で割り込みを受け付ける。
-	 * メモリのハンドラの中では、m68k.cycles は今の命令を引く前の残りクロックになっている
+	/* 実行中（メモリハンドラか、割り込み受付のコールバックの中）に、今の割り込みマスクより高いレベル（またはレベル 7）の割り込み線が
+	 * 上がった時は、残りクロックを退避してスライスを打ち切る。今の命令が終わると CycloneRun から戻るので、
+	 * m68000_execute が残りを戻して入り直し、CycloneRun の先頭で割り込みを受け付ける。
+	 * メモリハンドラの中では、m68k.cycles は今の命令を引く前の残りクロックになっている
 	 * （config_px68k.h の MEMHANDLERS_NEED_CYCLES・MEMHANDLERS_CHANGE_CYCLES・INT_ACK_*）。 */
 	if (cyc_running && m68k.cycles > 0 && (irqline == 7 || irqline > (m68k.srh & 7)))
 	{
@@ -297,7 +297,7 @@ void m68000_reset(void)
 	m68k.flags = 0;
 	m68k.xc    = 0;
 	cyc_sup    = 0;
-	/* SR=$2700、停止状態の解除、割り込みの線を下げる、SSP と PC をベクタから読む */
+	/* SR=$2700、STOP 状態の解除、割り込み線を下げる、SSP と PC をベクタから読む */
 	CycloneReset(&m68k);
 }
 
@@ -317,11 +317,11 @@ int m68000_execute(int cycles)
 	cyc_running = 1;
 	for (;;)
 	{
-		/* 頭で割り込みを判定し、残りクロックが 0 以下になるまで命令を実行する。STOP 中は何もせず残りを 0 にする */
+		/* 先頭で割り込みを判定し、残りクロックが 0 以下になるまで命令を実行する。STOP 中は何もせず残りを 0 にする */
 		CycloneRun(&m68k);
 		if (!cyc_sup)
 			break;
-		/* 実行中に割り込みの線が上がってスライスを切った。残りを戻して続ける */
+		/* 実行中に割り込み線が上がってスライスを打ち切った。残りを戻して続ける */
 		m68k.cycles += cyc_sup;
 		cyc_sup      = 0;
 		if (m68k.cycles <= 0)
@@ -374,7 +374,7 @@ void m68000_set_reg(int regnum, uint32_t val)
 		if (m68k.srh & 0x20) m68k.a[7] = val; else m68k.osp = val;
 		break;
 	case M68K_SR:
-		/* 実行中（メモリのハンドラの中）に呼んでも、Cyclone がレジスタに持っているフラグには届かない */
+		/* 実行中（メモリハンドラの中）に呼んでも、Cyclone がレジスタに持っているフラグには反映されない */
 		CycloneSetSr(&m68k, val);
 		break;
 	case M68K_D0: case M68K_D1: case M68K_D2: case M68K_D3:
@@ -391,13 +391,13 @@ void m68000_set_reg(int regnum, uint32_t val)
 }
 
 /*--------------------------------------------------------
-	ステートセーブ
+	セーブステート
 --------------------------------------------------------*/
 
 int m68000_StateAction(StateMem *sm, int load, int data_only)
 {
 	int     ret;
-	uint8_t buf[0x80];	/* CyclonePack・CycloneUnpack の形（レジスタ、PC、SR、割り込みの線、もう一方の SP、状態） */
+	uint8_t buf[0x80];	/* CyclonePack・CycloneUnpack の形式（レジスタ、PC、SR、割り込み線、もう一方の SP、状態） */
 	SFORMAT StateRegs[] =
 	{
 		SFARRAYN(buf, sizeof(buf), "CYCLONE"),

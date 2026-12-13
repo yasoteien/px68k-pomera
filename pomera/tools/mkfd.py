@@ -7,8 +7,8 @@
 #     --add <A:のパス>=<ファイル>  ローカルのファイルを追加する（例 \RCP.X=./rcp.x）
 #     --dir <A:のパス>=<ディレクトリ>  ローカルのディレクトリを中身ごと追加する
 #     --text <A:のパス>=<テキスト>   テキストファイルを書き込む（\n で改行、CRLF で書き込む。CONFIG.SYS など）
-#     --image <A:のパス>=<イメージ>[::<元のディレクトリ>]  ほかの FD・HDD イメージの中身を木ごと写す。名前は元のバイト列のまま
-#                           写す。同じ名前のファイルが既にあれば写さない（先に置いた物を優先する。中身が違う時は知らせる）
+#     --image <A:のパス>=<イメージ>[::<元のディレクトリ>]  ほかの FD・HDD イメージの中身をディレクトリツリーごとコピーする。名前は元のバイト列のまま
+#                           コピーする。同じ名前のファイルが既にあればコピーしない（先に置いた物を優先する。中身が違う時は知らせる）
 #     --replace <A:のパス>=<ファイル>  ファイルを置き換える（無ければ追加する）
 #     --replace-text <A:のパス>=<テキスト>  テキストファイルを置き換える（無ければ追加する。書き方は --text と同じ）
 #     --mkdir <A:のパス>    空のディレクトリを作る
@@ -211,7 +211,7 @@ class Fd:
         return c
 
     def _find_raw(self, dcl, e):
-        """dcl の中から、名前（8+3+10 バイト）が e と同じエントリを探す（オフセット or None）"""
+        """dcl の中から、名前（8+3+10 バイト）が e と同じエントリを探す（オフセットまたは None）"""
         for off in self.dir_slots(dcl):
             x = self.d[off:off + 32]
             if x[0] == 0:
@@ -226,10 +226,10 @@ class Fd:
         self.d[off:off + 32] = bytes(e[0:26]) + struct.pack("<HI", cl, size)
 
     def copy_from(self, src, src_dcl, dst_dcl):
-        """src（別のイメージ）のディレクトリ src_dcl の中身を、このボリュームの dst_dcl へ木ごと写す。
-        名前はディレクトリエントリのバイト列のまま写す（半角カナ・漢字・小文字を変えないため）。
-        同じ名前のファイルが既にあれば写さない（先に置いた物を優先する）。同じ名前のディレクトリは中身を合わせる。
-        戻り値は（写したファイル数, 既にあって中身が違うので写さなかったファイルの名前の一覧）"""
+        """src（別のイメージ）のディレクトリ src_dcl の中身を、このボリュームの dst_dcl へディレクトリツリーごとコピーする。
+        名前はディレクトリエントリのバイト列のままコピーする（半角カナ・漢字・小文字を変えないため）。
+        同じ名前のファイルが既にあればコピーしない（先に置いた物を優先する）。同じ名前のディレクトリは中身をマージする。
+        戻り値は（コピーしたファイル数, 既にあって中身が違うのでコピーしなかったファイル名の一覧）"""
         n, skipped = 0, []
         for off in src.dir_slots(src_dcl):
             e = bytes(src.d[off:off + 32])
@@ -242,7 +242,7 @@ class Fd:
             if e[11] & 0x10:
                 if hit is not None:
                     if not self.d[hit + 11] & 0x10:
-                        raise SystemExit("同じ名前のファイルがあるためディレクトリを写せません: "
+                        raise SystemExit("同じ名前のファイルがあるためディレクトリをコピーできません: "
                                          + (e[0:8] + e[12:22].rstrip(b"\0")).decode("cp932", "replace").rstrip())
                     sub = struct.unpack("<H", self.d[hit + 26:hit + 28])[0]
                 else:
@@ -289,7 +289,7 @@ class Fd:
         dcl = self.mkdir(dst) if dst.strip("\\") else 0
         n, skipped = self.copy_from(src, scl, dcl)
         for p in skipped:
-            print(f"{img}: {p} は同じ名前の別のファイルが既にあるので写しません", file=sys.stderr)
+            print(f"{img}: {p} は同じ名前の別のファイルが既にあるためコピーしません", file=sys.stderr)
         return n
 
     def free_bytes(self):

@@ -2348,7 +2348,7 @@ static void WinX68k_Exec(void)
 
       {
 #if defined (M68K_LOCKSTEP)
-         m68k_lockstep_execute(n);	/* 検証用（m68000/m68k_lockstep.c）。普段の物には入らない */
+         m68k_lockstep_execute(n);	/* 検証用（m68000/m68k_lockstep.c）。通常のビルドには含まれない */
 #elif defined (HAVE_CYCLONE)
          m68000_execute(n);
 #elif defined (HAVE_C68K)
@@ -2427,7 +2427,7 @@ static void WinX68k_Exec(void)
 
          vline++;
          {
-            /* 走査線ごとに回るので、積が 32 ビットに収まる時（16MHz なら約 29 万 × 1024 以下で常に収まる）は
+            /* 走査線ごとに実行されるので、積が 32 ビットに収まる時（16MHz なら約 29 万 × 1024 以下で常に収まる）は
              * 32 ビットで割る（ARMv7VE の udiv 1 命令。64 ビットの割り算は libgcc の関数呼び出しになる）。
              * 収まらない時は従来どおり 64 ビットで割る。どちらも結果は同じ */
             const uint32_t vt = VLINE_TOTAL ? VLINE_TOTAL : 1;

@@ -43,7 +43,7 @@ keepdocs() { # keepdocs <名前> <ディレクトリ> → 説明書（*.DOC・*.
 	find "$2" -maxdepth 3 -type f \( -iname '*.doc' -o -iname '*.txt' -o -iname '*.man' \) -exec cp {} "$X68_HOME/docs/$1/" \;
 }
 sha256() { if command -v sha256sum >/dev/null 2>&1; then sha256sum "$1"; else shasum -a 256 "$1"; fi | cut -d' ' -f1; }
-fetchsum() { # fetchsum <URL> <SHA-256>: fetch と同じ。中身が確かめた時と同じかを照合する（配布元で差し替えられた時に気付くため）
+fetchsum() { # fetchsum <URL> <SHA-256>: fetch と同じ。中身が確認した時と同じかを照合する（配布元で差し替えられた時に気付くため）
 	f=$(fetch "$1") || return 1
 	if [ "$(sha256 "$f")" != "$2" ]; then
 		rm -f "$f"; echo "x68-get: ダウンロードしたファイルの SHA-256 ハッシュ値が一致しません（配布元で更新された可能性があります）: $1" >&2; return 1
@@ -146,10 +146,10 @@ get_sxwindow() { # シャープが無償公開した SX-WINDOW ver3.1（シス�
 }
 # ---- シャープが無償公開した開発環境（C Compiler PRO-68K ver2.1 と Workroom SX-68K）----
 # 3 枚組の XC はドライブ 2 台では同時に入らない（CC.X はディスク 2、AS.X・LK.X はディスク 1）ため、
-# XC の取扱説明書の HD 用の構成（ETC\HD.BAT）に合わせて SASI HDD の C:\XC にまとめ、FD から起動して PATH などを設定する。
-# 入力はディスクイメージ版だけを使い、ファイルは mkfd.py でイメージから名前のバイト列のまま写す。
+# XC 取扱説明書の HD 用構成（ETC\HD.BAT）に合わせて SASI HDD の C:\XC にまとめ、FD から起動して PATH などを設定する。
+# 入力はディスクイメージ版だけを使い、ファイルは mkfd.py でイメージから名前のバイト列のままコピーする。
 SHARP=$RETRO/sharp
-xc_unpack() { # XC の 3 枚（2000/04/15 版のディスクイメージ版）と修正パッチを取得・展開する。XC1・XC2・XC3・XCMATH・XCMOUSE・XCPATCH を設定する
+xc_unpack() { # XC の 3 枚（2000/04/15 のディスクイメージ版）と修正パッチを取得・展開する。XC1・XC2・XC3・XCMATH・XCMOUSE・XCPATCH を設定する
 	a=$(fetchsum $SHARP/xc21/XC2101I.LZH 0acaa787355c742456837bff27f467f9ff48cd3bae7d33c38586caf5696e18fb) || return 1; w=$(unpack "$a") || return 1; XC1=$(firstimg "$w")
 	a=$(fetchsum $SHARP/xc21/XC2102I.LZH 911068692ecdf6270a1a32ecfb77a0ec1c6d799e593a44199797534f96aa443a) || return 1; w=$(unpack "$a") || return 1; XC2=$(firstimg "$w")
 	a=$(fetchsum $SHARP/xc21/XC2103I.LZH 4a76789b31511bc96bc966d0e6b99b6fd629623de5248d5bb7d9ec8f414bb8d8) || return 1; w=$(unpack "$a") || return 1; XC3=$(firstimg "$w")
@@ -164,7 +164,7 @@ xc_unpack() { # XC の 3 枚（2000/04/15 版のディスクイメージ版）�
 		echo "x68-get: 修正パッチの MATH.H・MOUSE.H の SHA-256 ハッシュ値が一致しません" >&2; return 1
 	fi
 }
-mkhdd_xc() { # mkhdd_xc <出力.hdf> [mkfd の追加の引数...]: C:\XC に XC（修正パッチ適用済み）、C:\WORK に例題の HELLO.C を置いた HDD イメージを作る
+mkhdd_xc() { # mkhdd_xc <出力.hdf> [mkfd への追加の引数...]: C:\XC に XC（修正パッチ適用済み）、C:\WORK に例題の HELLO.C を置いた HDD イメージを作る
 	out=$1; shift
 	h="$X68_HOME/dl/hello.c"
 	printf '%s\r\n' '/* HELLO.C: XC sample.  CC HELLO.C  makes HELLO.X */' '#include <stdio.h>' '#include <math.h>' '' \
@@ -197,7 +197,7 @@ get_sxkit() { # Workroom SX-68K（SX-WINDOW 開発キット）。XC と SX-WINDO
 	a=$(fetchsum $SHARP/workroom_sx68k/SXWORK2I.LZH a670a7c1760d23b47e506a477a3cc8ce453da1bf0860ded8f64e746052c5e592) || return 1; w2=$(unpack "$a") || return 1
 	a=$(fetchsum $SHARP/workroom_sx68k/SXWORK3I.LZH 6e873bea2379407068b4b4f0d3ecf5ccb8ae9b7280e8320f84bb63bc88a39430) || return 1; w3=$(unpack "$a") || return 1
 	wi1=$(firstimg "$w1"); [ -n "$sx1" ] && [ -n "$sx2" ] && [ -n "$wi1" ] || return 1
-	# 開発キットの INCLUDE・LIB は XC の INCLUDE・LIB に合わせ、開発ツール・サンプルは C:\SXKIT に置く（開発キットの INST.BAT の HD への組み込みと同じ置き方）
+	# 開発キットの INCLUDE・LIB は XC の INCLUDE・LIB にまとめ、開発ツール・サンプルは C:\SXKIT に置く（開発キットの INST.BAT による HD へのインストールと同じ配置）
 	keephdd "$X68_HOME/games/sxkit.hdf" || mkhdd_xc "$X68_HOME/games/sxkit.hdf" --image "\\XC\\INCLUDE=$wi1::\\INCLUDE" --image "\\XC\\LIB=$wi1::\\LIB" \
 		--image "\\SXKIT=$wi1" --image "\\SXKIT=$(firstimg "$w2")" --image "\\SXKIT=$(firstimg "$w3")" || return 1
 	# 起動用 FD は SX-WINDOW のシステムディスクを元にし、SX-WINDOW を自動では起動せず Human68k のプロンプトで止める
@@ -217,10 +217,10 @@ get_sxkit() { # Workroom SX-68K（SX-WINDOW 開発キット）。XC と SX-WINDO
 get_sxtools() { # SX-WINDOW 開発キット用ツール集。sxkit と同じ起動用 FD・HDD で、ドライブ 1 にツール集の FD を入れる
 	[ -s "$X68_HOME/games/sxkit.hdf" ] || get_sxkit || return 1
 	a=$(fetchsum $SHARP/workroom_tools/SXTOOLSI.LZH a97abba9d913342ceccd23a0d7744d445069f6d091e712d2d87801d95f1bb870) || return 1; w=$(unpack "$a") || return 1
-	# ツール集のファイルは圧縮されていて（名前の末尾が @）、SX-WINDOW 上のインストーラ（ｲﾝｽﾄｰﾗ.X）で HDD へ組み込む。FD はそのまま渡す
+	# ツール集のファイルは圧縮されていて（名前の末尾が @）、SX-WINDOW 上のインストーラ（ｲﾝｽﾄｰﾗ.X）で HDD へインストールする。FD はそのまま渡す
 	cp "$(firstimg "$w")" "$X68_HOME/games/sxtools.xdf"
 	printf '%s\n%s\n' "$X68_HOME/games/sxkit.xdf" "$X68_HOME/games/sxtools.xdf" > "$X68_HOME/games/sxtools.m3u"
-	ln -sf sxkit.hdf "$X68_HOME/games/sxtools.hdf"   # x68 は <名前>.hdf を C: につなぐ。sxkit と同じ HDD を使う
+	ln -sf sxkit.hdf "$X68_HOME/games/sxtools.hdf"   # x68 は <名前>.hdf を C: に割り当てる。sxkit と同じ HDD を使う
 	keepdocs sxtools "$w"
 	launcher sxtools
 }

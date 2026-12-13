@@ -1,5 +1,5 @@
 /*
- * m68k_lockstep.c: 68000 コアの検証用（M68K_LOCKSTEP=1 で組んだ時だけ組み込む。普段の物には入らない）。
+ * m68k_lockstep.c: 68000 コアの検証用（M68K_LOCKSTEP=1 でビルドした時だけ組み込む。通常のビルドには含まれない）。
  *
  * 2 つのコア（C68K と Cyclone）が同じ動きをするかを、実際のソフトを動かして比べるための物。
  * コアごとに 1 命令あたりのクロックや割り込みを判定する場所が違うと、同じソフトでも命令の並びが
@@ -13,14 +13,14 @@
  * 違い（誤りの候補）、同じなら残る違いは命令ごとのクロック（タイミング）だけ、と切り分けられる。
  *
  * 環境変数:
- *   M68K_LS=<接頭辞>     <接頭辞>.ck  … LS_BLOCK 命令ごとに「区間の番号 ハッシュ 割り込みの数」
- *                        <接頭辞>.ops … 終了時に、命令語ごとの「回数 クロックの合計 最小 最大」と割り込みの集計
- *   M68K_LS_FROM・M68K_LS_TO=<区間の番号>
- *                        <接頭辞>.log … その区間（FROM 以上 TO 未満）の全命令の「番号 PC 命令語 SR D0-D7 A0-A7 もう一方の SP | クロック 割り込みの数」
- *   M68K_LS_OPS_FROM・M68K_LS_OPS_TO=<命令の番号>
- *                        .ops の集計を、その範囲（FROM 以上 TO 未満）の命令だけにする
+ *   M68K_LS=<プレフィックス> <プレフィックス>.ck  … LS_BLOCK 命令ごとに「区間番号 ハッシュ 割り込みの数」
+ *                            <プレフィックス>.ops … 終了時に、命令語ごとの「回数 クロックの合計 最小 最大」と割り込みの集計
+ *   M68K_LS_FROM・M68K_LS_TO=<区間番号>
+ *                            <プレフィックス>.log … その区間（FROM 以上 TO 未満）の全命令の「番号 PC 命令語 SR D0-D7 A0-A7 もう一方の SP | クロック 割り込みの数」
+ *   M68K_LS_OPS_FROM・M68K_LS_OPS_TO=<命令番号>
+ *                            .ops の集計を、その範囲（FROM 以上 TO 未満）の命令だけにする
  *
- * retro_m68k_ls_count() は、ここまでに実行した命令の数を返す（計測用の中継コアが、コマと命令の番号の対応を取るのに使う）。
+ * retro_m68k_ls_count() は、ここまでに実行した命令の数を返す（計測用の中継コアが、フレームと命令番号の対応を取るのに使う）。
  *
  * Copyright (C) 2026 yasoteien. GPL-2.0（リポジトリの COPYING）。
  */
@@ -51,7 +51,7 @@ static uint64_t  ls_irq_total;
 static uint32_t  ls_irq_vect[257];
 static uint64_t  ls_stop_slices;
 
-static int ls_irq_taken;	/* 今の 1 歩の中で受け付けた割り込みの数 */
+static int ls_irq_taken;	/* 今の 1 ステップの中で受け付けた割り込みの数 */
 
 #define MIX(v) do { ls_hash ^= (uint32_t)(v); ls_hash *= 16777619u; } while (0)
 
@@ -139,13 +139,13 @@ static void ls_flush_irq(void)
 		ls_note_irq(m68k_cyc_irq_vect);
 }
 
-/* 1 歩: 割り込みの判定、1 命令、割り込みの判定。命令を実行した時は 1 を返し、*cyc にコアが数えたクロックを入れる */
+/* 1 ステップ: 割り込みの判定、1 命令、割り込みの判定。命令を実行した時は 1 を返し、*cyc にコアが数えたクロックを入れる */
 static int ls_step(int *cyc)
 {
 	ls_flush_irq();
 	if (LS_STOPPED())
 		return 0;
-	m68k.irq    = 0;	/* CycloneRun の頭の判定は使わない（前後の判定は上と下で行う） */
+	m68k.irq    = 0;	/* CycloneRun の先頭の判定は使わない（前後の判定は上と下で行う） */
 	m68k.cycles = 1;
 	CycloneRun(&m68k);
 	*cyc     = 1 - m68k.cycles;
@@ -181,13 +181,13 @@ static int ls_step(int *cyc)
 	int used;
 
 	C68K.Interrupt_CallBack = ls_c68k_irq_callback;
-	/* C68k_Exec(1): 頭で割り込みを判定し、STOP 中でなければ 1 命令を実行し、終わりでも割り込みを判定する */
+	/* C68k_Exec(1): 先頭で割り込みを判定し、STOP 中でなければ 1 命令を実行し、終わりでも割り込みを判定する */
 	used = C68k_Exec(&C68K, 1);
 	if (was_stopped && LS_STOPPED())
 		return 0;
 	if (was_stopped && ls_irq_taken == irq_before)
 	{
-		/* 割り込みを受け付けていないのに STOP が解けた（C68K は C68k_Set_IRQ が呼ばれると必ず解ける） */
+		/* 割り込みを受け付けていないのに STOP が解除された（C68K は C68k_Set_IRQ が呼ばれると必ず解除する） */
 		static int warned;
 		if (!warned) { warned = 1; fprintf(stderr, "lockstep: C68K woke from STOP without taking an interrupt\n"); }
 	}

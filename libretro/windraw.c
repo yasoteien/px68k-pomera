@@ -52,8 +52,8 @@ uint16_t menu_buffer[800*600];
 extern uint8_t Debug_Text, Debug_Grp, Debug_Sp;
 
 static uint16_t *ScrBuf = 0;
-/* このコマで ScrBuf に描いた行（行番号ごとに 1）。ScrBuf へ書くのは WinDraw_DrawLine の VLINE の行だけなので、
- * そこで立てる。フロントエンドは px68k_take_drawn_lines() で受け取り、描かれた行だけを写す */
+/* このフレームで ScrBuf に描いた行（行番号ごとに 1）。ScrBuf へ書くのは WinDraw_DrawLine の VLINE の行だけなので、
+ * そこで立てる。フロントエンドは px68k_take_drawn_lines() で受け取り、描かれた行だけをコピーする */
 static uint8_t DrawnLine[1024];
 #ifdef __EMSCRIPTEN__
 int webx68k_draw_changed = 1;
@@ -72,8 +72,8 @@ void WinDraw_Init(void)
 	ScrBuf         = calloc(FULLSCREEN_WIDTH * FULLSCREEN_HEIGHT, 2); /* zeroed: lines not yet drawn must not show heap garbage */
 }
 
-/* フロントエンド用: 前に呼んでからコアが ScrBuf に描いた行を out[0..n-1] に返し（描いた行は 1）、印を消す。
- * ScrBuf 以外（メニューの画面）を出している時、フロントエンドは全面を写すこと */
+/* フロントエンド用: 前回呼んでからコアが ScrBuf に描いた行を out[0..n-1] に返し（描いた行は 1）、フラグをクリアする。
+ * ScrBuf 以外（メニューの画面）を出している時、フロントエンドは全面をコピーすること */
 void px68k_take_drawn_lines(uint8_t *out, unsigned n)
 {
 	if (n > 1024)
@@ -143,9 +143,9 @@ void FASTCALL WinDraw_Draw(void)
 
 #if defined(__ARM_NEON) && !defined(MSB_FIRST) && !defined(PX68K_NO_NEON)
 /*
- * NEON 向けの重ね合わせ。0 のドット（透明）は元の値を残す、の繰り返しを
- * 「読んで選んで書き戻す」形にして、自動のベクトル化を効かせる。結果は元の C と同じ。
- * TextDotX が 1024 を超える時は元の C の繰り返しに任せる。
+ * NEON 向けの重ね合わせ。0 のドット（透明）は元の値を残すループを
+ * 「読んで選んで書き戻す」形にして、自動ベクトル化を効かせる。結果は元の C と同じ。
+ * TextDotX が 1024 を超える時は元の C のループに任せる。
  */
 #define WD_VEC 1
 /* d[i] = s[i] ? s[i] : d[i] */

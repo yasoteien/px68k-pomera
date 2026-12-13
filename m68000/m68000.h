@@ -49,7 +49,7 @@ void m68000_set_reg(int regnum, uint32_t val);
 int m68000_StateAction(StateMem *sm, int load, int data_only);
 
 #ifdef M68K_LOCKSTEP
-/* 検証用（m68k_lockstep.c）。M68K_LOCKSTEP=1 で組んだ時だけ使う */
+/* 検証用（m68k_lockstep.c）。M68K_LOCKSTEP=1 でビルドした時だけ使う */
 int m68k_lockstep_execute(int cycles);
 #endif
 

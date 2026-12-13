@@ -15,7 +15,7 @@
 # Copyright (C) 2026 yasoteien. GPL-2.0（リポジトリの COPYING）。
 set -eu
 if [ "${1:-}" = --reset-display ]; then
-	# エミュレータが異常終了したときや kill -9 で強制終了したときに、液晶のリフレッシュレートが戻らない場合に使う
+	# エミュレータの異常終了や kill -9 による強制終了で、液晶のリフレッシュレートが戻らない時に使う
 	if command -v drmhz >/dev/null 2>&1; then exec drmhz reset; fi
 	exec "$(cd "$(dirname "$0")/.." && pwd)/frontend/drmhz" reset   # リポジトリから直接使う時
 fi

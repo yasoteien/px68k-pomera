@@ -35,9 +35,9 @@ uint32_t BusErrFlag       = 0;
 uint32_t BusErrHandling   = 0;
 static uint32_t BusErrAdr = 0;
 
-/* メイン RAM（0x000000〜0xbfffff）のワードの読み書きの近道。MEM はワードごとにバイトを入れ替えて
+/* メイン RAM（0x000000〜0xbfffff）に対するワード読み書きの高速パス。MEM はワードごとにバイトを入れ替えて
  * 持つ（MEM[addr ^ 1]）ので、偶数番地のワードはリトルエンディアンのホストでは 16 ビットで
- * そのまま読み書きできる。WebX68k の監視のフックを使う版とビッグエンディアンのホストでは使わない */
+ * そのまま読み書きできる。WebX68k の監視フックを使う版とビッグエンディアンのホストでは使わない */
 #if defined(PX68K_NO_WEBX68K_HOOKS) && !defined(MSB_FIRST)
 #define MEM_RAM_FAST 1
 typedef uint16_t __attribute__((may_alias)) mem_u16_alias;

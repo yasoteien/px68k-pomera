@@ -30,10 +30,10 @@ namespace FM
 		uint32_t	ReadStatus() { return status & 0x03; }
 		
 		void 	Mix(int16_t* buffer, int nsamples, uint8_t* pbsp, uint8_t* pbep);
-		// Mix と同じ計算で、出力へ足す前の値（16 ビットに丸める前）を buffer[2*i]・[2*i+1] に書く。
-		// 鳴っているチャンネルが無い時は 0 を書く。合成を別のスレッドで行う時に使う
+		// Mix と同じ計算で、出力へ足す前の値（16 ビットに飽和させる前）を buffer[2*i]・[2*i+1] に書く。
+		// 鳴っているチャンネルが無い時は 0 を書く。合成を別スレッドで行う時に使う
 		void	MixRaw(int32_t* buffer, int nsamples);
-		// タイマー A が溢れた時の CSM の処理（TimerA）を外から起こす
+		// タイマー A がオーバーフローした時の CSM の処理（TimerA）を外から起こす
 		void	CSMKey();
 		
 		void	SetVolume(int db);

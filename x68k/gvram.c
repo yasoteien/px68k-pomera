@@ -409,7 +409,7 @@ void Grp_DrawLine16(void)
 
 	x = (x ^ 0x1ff) + 1;
 
-	/* 512 ドットごとに行の頭へ戻す（実機・MAME と同じ。以前は 1 度だけ戻ってまっすぐ進み、次の行を読んでいた） */
+	/* 512 ドットごとに行の先頭へ戻す（実機・MAME と同じ。以前は 1 度だけ戻った後はそのまま進み、次の行を読んでいた） */
 	v = v0 = 0;
 	for (i = 0; i < TextDotX; ++i) {
 		v = *srcp++;
@@ -433,15 +433,15 @@ void Grp_DrawLine16(void)
 #include <arm_neon.h>
 /*
  * NEON 版の Grp_DrawLine8。結果は下の C 版と 1 ドットも変わらない。
- * 色の番号 = (上位 4 ビットの面の 1 バイト & 0xf0) | (下位 4 ビットの面の 1 バイト & 0x0f)。
+ * 色の番号 = (上位 4 ビット面の 1 バイト & 0xf0) | (下位 4 ビット面の 1 バイト & 0x0f)。
  * 1. 2 つの面から 1 つおきのバイトを、折り返しごとに区間を分けて vld2 で取り出す
  * 2. 番号を NEON で合成する
- * 3. GrphPal（256 色）の表引きだけを整数のレジスタで行う（NEON に 256 項目の表引きは無い）。4 ドットずつ番号を読み、2 ドットずつ書く
+ * 3. GrphPal（256 色）の表引きだけを整数レジスタで行う（NEON に 256 項目の表引きは無い）。4 ドットずつ番号を読み、2 ドットずつ書く
  * TextDotX が 1024 を超える時は C 版に任せる。
  */
 static void Grp_DrawLine8_C(int page, int opaq);
 
-/* 256 色の表引きは整数のレジスタで行う方が速い（GCC が 1 項目ずつ集めて NEON で組む形にしないよう止める） */
+/* 256 色の表引きは整数レジスタで行う方が速い（GCC が 1 項目ずつ集めて NEON で組む形にしないよう止める） */
 #if defined(__GNUC__) && !defined(__clang__) && __GNUC__ >= 14
 #define GRP8_SCALAR_LOOP _Pragma("GCC novector") _Pragma("GCC unroll 8")
 #else
@@ -475,7 +475,7 @@ static INLINE void grp8_lookup(uint16_t *d, const uint8_t *ix, uint32_t n)
 		d[k] = GrphPal[ix[k]];
 }
 
-/* 1 つの面の 1 行（row は行の頭 + page）から、x ドット目から n ドット分の 1 つおきのバイトを、512 ドットで回して取り出す */
+/* 1 つの面の 1 行（row は行の先頭 + page）のうち、x ドット目から n ドット分の 1 つおきのバイトを、512 ドットで折り返して取り出す */
 static INLINE void grp8_plane_row(uint8_t *d, const uint8_t *row, uint32_t x, uint32_t n)
 {
 	uint32_t done = 0;
@@ -519,14 +519,14 @@ void FASTCALL Grp_DrawLine8(int page, int opaq)
 	x = GrphScrollX[page * 2] & 0x1ff;
 	x0 = GrphScrollX[page * 2 + 1] & 0x1ff;
 
-	/* 下位 4 ビットの面: 512 ドットごとに行の頭へ戻る（実機・MAME と同じ。C 版も同じ） */
+	/* 下位 4 ビットの面: 512 ドットごとに行の先頭へ戻る（実機・MAME と同じ。C 版も同じ） */
 	grp8_plane_row(lo, GVRAM + y, x, n);
 
 	if (y == y0 && x == x0) {
 		/* 2 つの面が同じ番地なら、番号はそのバイトそのもの */
 		idx = lo;
 	} else {
-		/* 上位 4 ビットの面: 同じく 512 ドットごとに行の頭へ戻る */
+		/* 上位 4 ビットの面: 同じく 512 ドットごとに行の先頭へ戻る */
 		grp8_plane_row(hi, GVRAM + y0, x0, n);
 		{
 			const uint8x16_t mhi = vdupq_n_u8(0xf0);
@@ -590,8 +590,8 @@ void FASTCALL Grp_DrawLine8(int page, int opaq)
 	i = 0;
 
 	/*
-	 * 下位 4 ビットの面も、上位 4 ビットの面と同じく 512 ドットごとに行の頭へ戻す（実機・MAME と同じ）。
-	 * 以前は 1 度だけ戻してまっすぐ進んだので、512 ドットを超える幅では次の行を、最後の行では GVRAM の外を読んでいた。
+	 * 下位 4 ビットの面も、上位 4 ビットの面と同じく 512 ドットごとに行の先頭へ戻す（実機・MAME と同じ）。
+	 * 以前は 1 度だけ戻した後はそのまま進んだので、512 ドットを超える幅では次の行を、最後の行では GVRAM の外を読んでいた。
 	 * 使うのは下位 4 ビットだけなので、1 バイトだけ読む（行の終わりで次のバイトへはみ出さない）
 	 */
 	if (opaq) {
@@ -655,7 +655,7 @@ void FASTCALL Grp_DrawLine4(uint32_t page, int opaq)
 	destp = (uint16_t *)Grp_LineBuf;
 
 	/*
-	 * 512 ドットごとに行の頭へ戻す（実機・MAME と同じ。以前は 1 度だけ戻ってまっすぐ進み、次の行を読んでいた）。
+	 * 512 ドットごとに行の先頭へ戻す（実機・MAME と同じ。以前は 1 度だけ戻った後はそのまま進み、次の行を読んでいた）。
 	 * 使うのは 1 バイトの中の 4 ビットだけなので、そのバイトだけを読む
 	 */
 	shift = (page & 1) ? 4 : 0;
@@ -754,7 +754,7 @@ void FASTCALL Grp_DrawLine16SP(void)
 		}
 
 		off += 2;
-		if (--x == 0) {		/* 512 ドットごとに行の頭へ戻す（以前は 1 度だけ） */
+		if (--x == 0) {		/* 512 ドットごとに行の先頭へ戻す（以前は 1 度だけ） */
 			off -= 0x400;
 			x = 512;
 		}
@@ -815,7 +815,7 @@ void FASTCALL Grp_DrawLine8SP(int page)
 		off0 += 2;
 		if ((off0 & 0x3fe) == 0)
 			off0 -= 0x400;
-		if (--x == 0) {		/* 512 ドットごとに行の頭へ戻す（以前は 1 度だけ） */
+		if (--x == 0) {		/* 512 ドットごとに行の先頭へ戻す（以前は 1 度だけ） */
 			off -= 0x400;
 			x = 512;
 		}
@@ -876,7 +876,7 @@ void FASTCALL Grp_DrawLine4SP(uint32_t page/*, int opaq*/)
          }
 
          off += 2;
-         if (--x == 0) {  /* 512 ドットごとに行の頭へ戻す（以前は 1 度だけ） */
+         if (--x == 0) {  /* 512 ドットごとに行の先頭へ戻す（以前は 1 度だけ） */
             off -= 0x400;
             x = 512;
          }
@@ -908,7 +908,7 @@ void FASTCALL Grp_DrawLine4SP(uint32_t page/*, int opaq*/)
          }
 
          off += 2;
-         if (--x == 0) {  /* 512 ドットごとに行の頭へ戻す（以前は 1 度だけ） */
+         if (--x == 0) {  /* 512 ドットごとに行の先頭へ戻す（以前は 1 度だけ） */
             off -= 0x400;
             x = 512;
          }
@@ -959,8 +959,8 @@ void FASTCALL Grp_DrawLine4hSP(void)
       }
 
       if (--x == 0) {
-         /* Grp_DrawLine4h と同じく、512 ドットごとに行の頭へ戻って左右の半分を切り替える（1024 で回る）。
-          * 以前は 2 行前へ戻り（0x400 語）、半分も切り替えなかった */
+         /* Grp_DrawLine4h と同じく、512 ドットごとに行の先頭へ戻って左半分と右半分を切り替える（1024 で折り返す）。
+          * 以前は 2 行前へ戻り（0x400 ワード）、左右の切り替えもしなかった */
          srcp -= 0x200;
          bits ^= 4;
          x = 512;

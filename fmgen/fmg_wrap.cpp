@@ -17,7 +17,7 @@ extern "C" {
 /* Pomera 用: FM 音源（OPM）の合成を CPU1 の別スレッドで行う。
  * 計算側の opm は、レジスタ・タイマー・状態の読み出し・割り込みをこれまでどおり受け持ち、Mix だけを呼ばない。
  * 合成側の OPM（sopm）は、計算側と同じ順で「レジスタの書き込み」「Mix の 1 回（サンプル数）」「音量」「リセット」
- * 「CSM のキーオン」を命令の列で受け取り、Mix と同じ区切りで MixRaw を呼んで、足す前の値をためる。
+ * 「CSM のキーオン」をコマンドキューで受け取り、Mix と同じ区切りで MixRaw を呼んで、足す前の値をためる。
  * 計算側は PCM を取り出す前（raudio_callback）に OPM_Settle() で、ためた値を ADPCM 入りの PCM に
  * Mix と同じ式（StoreSample）で足す。区切り・順序・飽和の順を変えないので、出力は同期の時と同じになる。
  * 環境変数 X68FMTHREAD=0 で、これまでどおり計算側で合成する。セーブステートは合成側の状態を持たない
@@ -94,7 +94,7 @@ void MyOPM::Intr(bool f)
 	if ( f ) ::MFP_Int(12);
 }
 
-/* タイマー A が溢れた時（Count の中）。CSM のキーオンを、合成側にも同じ位置で起こす */
+/* タイマー A がオーバーフローした時（Count の中）。CSM のキーオンを、合成側にも同じ位置で起こす */
 void MyOPM::TimerA()
 {
 	CSMKey();
@@ -129,13 +129,13 @@ private:
 static SynthOPM *sopm;
 
 struct FmqCmd { uint8_t type; uint8_t reg; int32_t val; };
-#define FMQ_SIZE     65536 /* 命令の列（2 の累乗） */
-#define FMRAW_FRAMES 65536 /* 合成した値の輪（ステレオのサンプル数、2 の累乗） */
+#define FMQ_SIZE     65536 /* コマンドキュー（2 の累乗） */
+#define FMRAW_FRAMES 65536 /* 合成した値のリングバッファ（ステレオのサンプル数、2 の累乗） */
 static FmqCmd fmq[FMQ_SIZE];
 static uint32_t fmq_head, fmq_tail;      /* head は計算側、tail は合成側が進める */
 static int32_t fmraw[FMRAW_FRAMES * 2], fmtmp[FMRAW_FRAMES * 2];
 static uint32_t fm_produced;              /* 合成し終えたサンプル数（合成側が進める） */
-static uint32_t fm_requested, fm_settled; /* 頼んだ数・PCM に足し終えた数（計算側） */
+static uint32_t fm_requested, fm_settled; /* 要求した数・PCM に足し終えた数（計算側） */
 static uint8_t *fm_settle_ptr, *fm_pbsp, *fm_pbep;
 static volatile int fmq_quit;
 static pthread_t fmq_th;
@@ -154,7 +154,7 @@ static void fmq_push(uint8_t type, uint8_t reg, int32_t val)
 {
 	uint32_t h = fmq_head;
 	if (h - __atomic_load_n(&fmq_tail, __ATOMIC_ACQUIRE) >= FMQ_SIZE) {
-		fmq_full_waits++; /* 列が満杯: 合成側が空けるまで待つ（合成側は止まらずに読み進めている） */
+		fmq_full_waits++; /* キューが満杯: 合成側が空けるまで待つ（合成側は止まらずに読み進めている） */
 		while (h - __atomic_load_n(&fmq_tail, __ATOMIC_ACQUIRE) >= FMQ_SIZE) fm_relax();
 	}
 	FmqCmd &c = fmq[h & (FMQ_SIZE - 1)];
@@ -167,9 +167,9 @@ static void *fmq_main(void *)
 {
 	cpu_set_t set; CPU_ZERO(&set); CPU_SET(1, &set);
 	pthread_setaffinity_np(pthread_self(), sizeof set, &set);
-	/* フロントの音のスレッド（CPU1、SCHED_FIFO 40）より上にする。音のスレッドが回り続けると（出力先が null の時など）
-	 * 下の優先度では合成が動けず、計算側が待ち続けて止まる（Pomera は RT の制限が無効）。合成は 1 回が短く、
-	 * 仕事が無ければ眠るので、音のスレッドを長く止めない。失敗しても続ける */
+	/* フロントエンドの音声スレッド（CPU1、SCHED_FIFO 40）より高くする。音声スレッドが回り続けると（出力先が null の時など）
+	 * 低い優先度では合成が動けず、計算側が待ち続けて止まる（Pomera は RT の制限が無効）。合成は 1 回が短く、
+	 * 処理が無ければスリープするので、音声スレッドを長く止めない。失敗しても続ける */
 	struct sched_param sp; sp.sched_priority = 45;
 	pthread_setschedparam(pthread_self(), SCHED_FIFO, &sp);
 	uint32_t t = fmq_tail;
@@ -216,7 +216,7 @@ static void fmq_start(int clock)
 	fm_settle_ptr = NULL; fmq_quit = 0; fmq_full_waits = fm_settle_waits = fm_cmds = fm_settle_timeouts = 0;
 	if (pthread_create(&fmq_th, NULL, fmq_main, NULL) != 0) { delete sopm; sopm = NULL; return; }
 	fmq_on = 1;
-	if (getenv("X68FMSTAT")) atexit(fmq_report); /* 試験用: 終了時に数を出す（フロントは retro_deinit を呼ばないため） */
+	if (getenv("X68FMSTAT")) atexit(fmq_report); /* 試験用: 終了時に統計を出す（フロントエンドは retro_deinit を呼ばないため） */
 }
 
 static void fmq_stop(void)
@@ -229,7 +229,7 @@ static void fmq_stop(void)
 }
 #endif
 
-/* 合成側でためた値を、PCM の輪へ足す（PCM を取り出す前に呼ぶ）。合成側が追いつくまで待つ */
+/* 合成側でためた値を、PCM のリングバッファへ足す（PCM を取り出す前に呼ぶ）。合成側が追いつくまで待つ */
 void OPM_Settle(void)
 {
 #ifdef FMQ_THREAD
@@ -239,7 +239,7 @@ void OPM_Settle(void)
 	uint32_t avail = __atomic_load_n(&fm_produced, __ATOMIC_ACQUIRE);
 	if ((int32_t)(avail - need) < 0) {
 		/* 合成側が追いつくまで待つ。100ms を超えたら（合成側が動けない時）、まだ無い分は FM を足さずに進め、
-		 * エミュレータを止めない（音が欠けるだけ。数は settle_timeouts） */
+		 * エミュレータを止めない（音が欠けるだけ。回数は settle_timeouts） */
 		struct timespec t0, t1; clock_gettime(CLOCK_MONOTONIC, &t0);
 		fm_settle_waits++;
 		for (long spin = 1; (int32_t)((avail = __atomic_load_n(&fm_produced, __ATOMIC_ACQUIRE)) - need) < 0; spin++) {
@@ -325,7 +325,7 @@ void OPM_Update(int16_t *buffer, int length, uint8_t *pbsp, uint8_t *pbep)
 {
 #ifdef FMQ_THREAD
 	if (fmq_on) {
-		/* 合成は合成側で行う。足す位置（PCM の輪の番地）は計算側で覚え、OPM_Settle() で足す */
+		/* 合成は合成側で行う。足す位置（PCM のリングバッファ上の位置）は計算側で覚え、OPM_Settle() で足す */
 		if (fm_requested - fm_settled + (uint32_t)length > FMRAW_FRAMES / 2)
 			OPM_Settle();
 		if (fm_requested == fm_settled)

@@ -83,8 +83,8 @@ else ifeq ($(platform), pomera)
 	fpic := -fPIC
 	SHARED := -shared -Wl,--no-undefined -Wl,--version-script=link.T
 	FLAGS += -D__LINUX__ -DPX68K_POMERA -DPX68K_NO_WEBX68K_HOOKS
-	# 最適化は -O3 と LTO。Pomera で測り、-O2 より 1 コマの計算が 4〜9% 短くなった（2026-12-13）。
-	# LTO はリンクの時にも最適化するので、リンクの指定にも同じ最適化と CPU の指定を渡す
+	# 最適化は -O3 と LTO。Pomera で測り、-O2 より 1 フレームの計算時間が 4〜9% 短くなった（2026-12-13）。
+	# LTO はリンク時にも最適化するので、リンクのオプションにも同じ最適化と CPU の指定を渡す
 	POMERA_OPT := -O3 -flto=auto
 	EXTRA_LDF += -flto=auto -O3 $(A7ARCH) -ffast-math -fomit-frame-pointer
 

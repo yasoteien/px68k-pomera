@@ -192,7 +192,7 @@ void FASTCALL TVRAM_RCUpdate(void)
 /*
  * NEON 版の Text_DrawLine。結果は下の C 版と 1 ドットも変わらない。
  * テキストの色は 16 色（TextPal[0..15]、32 バイト）なので、下位バイトと上位バイトの
- * 2 つの表に分けて vtbl2 で 8 ドットずつ引く。8 ドットに満たない端は C と同じ 1 ドットずつ。
+ * 2 つの表に分けて vtbl2 で 8 ドットずつ引く。8 ドットに満たない端数は C 版と同じ 1 ドットずつ。
  * TextDotX が 1024 を超える時（バッファの外に書く）は C 版に任せる。
  */
 static void Text_DrawLine_C(int opaq);
@@ -221,7 +221,7 @@ void FASTCALL Text_DrawLine(int opaq)
 	x = TextScrollX & 0x3ff;
 	addr = x + y;
 	x = (x ^ 0x3ff) + 1;			/* 行の終わりまでのドット数（1〜1024） */
-	run = (x < n) ? x : n;			/* C 版の 1 つ目の繰り返しの回数 */
+	run = (x < n) ? x : n;			/* C 版の 1 つ目のループ回数 */
 
 	src = TextDrawWork + addr;
 	dst = BG_LineBuf + 16;
@@ -248,7 +248,7 @@ void FASTCALL Text_DrawLine(int opaq)
 			flg[k] = t ? 1 : 0;
 			dst[k] = TextPal[t];
 		}
-		/* C 版の `if (i++ != TextDotX)` の癖も同じにする（埋めは 1 ドット少ない） */
+		/* C 版の `if (i++ != TextDotX)` の癖も同じにする（埋める分は 1 ドット少ない） */
 		if (run != n) {
 			uint32_t i;
 			uint16_t p0 = TextPal[0];
