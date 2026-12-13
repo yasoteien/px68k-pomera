@@ -187,7 +187,103 @@ void FASTCALL TVRAM_RCUpdate(void)
 	}
 }
 
+#if defined(__ARM_NEON) && !defined(MSB_FIRST) && !defined(PX68K_NO_NEON)
+#include <arm_neon.h>
+/*
+ * NEON 版の Text_DrawLine。結果は下の C 版と 1 ドットも変わらない。
+ * テキストの色は 16 色（TextPal[0..15]、32 バイト）なので、下位バイトと上位バイトの
+ * 2 つの表に分けて vtbl2 で 8 ドットずつ引く。8 ドットに満たない端は C と同じ 1 ドットずつ。
+ * TextDotX が 1024 を超える時（バッファの外に書く）は C 版に任せる。
+ */
+static void Text_DrawLine_C(int opaq);
+
 void FASTCALL Text_DrawLine(int opaq)
+{
+	uint32_t x, y, addr, n, run, k;
+	const uint8_t *src;
+	uint16_t *dst;
+	uint8_t *flg;
+	uint8x16x2_t pal;
+	uint8x8x2_t tlo, thi;
+	const uint8x8_t m0f = vdup_n_u8(0x0f);
+	const uint8x8_t one = vdup_n_u8(1);
+
+	n = TextDotX;
+	if (n > 1024) {
+		Text_DrawLine_C(opaq);
+		return;
+	}
+
+	y = TextScrollY + VLINE;
+	if ((CRTC_Regs[0x29] & 0x1c) == 0x1c)
+		y += VLINE;
+	y = (y & 0x3ff) << 10;
+	x = TextScrollX & 0x3ff;
+	addr = x + y;
+	x = (x ^ 0x3ff) + 1;			/* 行の終わりまでのドット数（1〜1024） */
+	run = (x < n) ? x : n;			/* C 版の 1 つ目の繰り返しの回数 */
+
+	src = TextDrawWork + addr;
+	dst = BG_LineBuf + 16;
+	flg = Text_TrFlag + 16;
+
+	pal = vld2q_u8((const uint8_t *)TextPal);	/* val[0] = 下位バイト、val[1] = 上位バイト */
+	tlo.val[0] = vget_low_u8(pal.val[0]);
+	tlo.val[1] = vget_high_u8(pal.val[0]);
+	thi.val[0] = vget_low_u8(pal.val[1]);
+	thi.val[1] = vget_high_u8(pal.val[1]);
+
+	k = 0;
+	if (opaq) {
+		for (; k + 8 <= run; k += 8) {
+			uint8x8_t t = vand_u8(vld1_u8(src + k), m0f);
+			uint8x8x2_t c;
+			c.val[0] = vtbl2_u8(tlo, t);
+			c.val[1] = vtbl2_u8(thi, t);
+			vst2_u8((uint8_t *)(dst + k), c);
+			vst1_u8(flg + k, vmin_u8(t, one));
+		}
+		for (; k < run; k++) {
+			uint8_t t = src[k] & 0xf;
+			flg[k] = t ? 1 : 0;
+			dst[k] = TextPal[t];
+		}
+		/* C 版の `if (i++ != TextDotX)` の癖も同じにする（埋めは 1 ドット少ない） */
+		if (run != n) {
+			uint32_t i;
+			uint16_t p0 = TextPal[0];
+			for (i = run + 1; i < n; i++, k++) {
+				dst[k] = p0;
+				flg[k] = 0;
+			}
+		}
+	} else {
+		for (; k + 8 <= run; k += 8) {
+			uint8x8_t t = vand_u8(vld1_u8(src + k), m0f);
+			uint8x8_t nz = vtst_u8(t, t);
+			uint8x8x2_t c, o;
+			c.val[0] = vtbl2_u8(tlo, t);
+			c.val[1] = vtbl2_u8(thi, t);
+			o = vld2_u8((const uint8_t *)(dst + k));
+			o.val[0] = vbsl_u8(nz, c.val[0], o.val[0]);
+			o.val[1] = vbsl_u8(nz, c.val[1], o.val[1]);
+			vst2_u8((uint8_t *)(dst + k), o);
+			vst1_u8(flg + k, vorr_u8(vld1_u8(flg + k), vand_u8(nz, one)));
+		}
+		for (; k < run; k++) {
+			uint8_t t = src[k] & 0xf;
+			if (t) {
+				flg[k] |= 1;
+				dst[k] = TextPal[t];
+			}
+		}
+	}
+}
+
+static void Text_DrawLine_C(int opaq)
+#else
+void FASTCALL Text_DrawLine(int opaq)
+#endif
 {
 	uint32_t addr;
 	uint32_t x;

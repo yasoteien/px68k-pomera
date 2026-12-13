@@ -435,7 +435,136 @@ void Grp_DrawLine16(void)
 	}
 }
 
+#if defined(__ARM_NEON) && !defined(MSB_FIRST) && !defined(PX68K_NO_NEON)
+#include <arm_neon.h>
+/*
+ * NEON 版の Grp_DrawLine8。結果は下の C 版と 1 ドットも変わらない。
+ * 色の番号 = (上位 4 ビットの面の 1 バイト & 0xf0) | (下位 4 ビットの面の 1 バイト & 0x0f)。
+ * 1. 2 つの面から 1 つおきのバイトを、折り返しごとに区間を分けて vld2 で取り出す
+ * 2. 番号を NEON で合成する
+ * 3. GrphPal（256 色）の表引きだけを整数のレジスタで行う（NEON に 256 項目の表引きは無い）。4 ドットずつ番号を読み、2 ドットずつ書く
+ * TextDotX が 1024 を超える時は C 版に任せる。
+ */
+static void Grp_DrawLine8_C(int page, int opaq);
+
+/* 256 色の表引きは整数のレジスタで行う方が速い（GCC が 1 項目ずつ集めて NEON で組む形にしないよう止める） */
+#if defined(__GNUC__) && !defined(__clang__) && __GNUC__ >= 14
+#define GRP8_SCALAR_LOOP _Pragma("GCC novector") _Pragma("GCC unroll 8")
+#else
+#define GRP8_SCALAR_LOOP
+#endif
+
+/* d[k] = s[2k]（k = 0..cnt-1）。s[2(cnt-1)] より先は読まない */
+static INLINE void grp8_even_bytes(uint8_t *d, const uint8_t *s, uint32_t cnt)
+{
+	uint32_t k = 0;
+	for (; k + 16 < cnt; k += 16)
+		vst1q_u8(d + k, vld2q_u8(s + k * 2).val[0]);
+	for (; k < cnt; k++)
+		d[k] = s[k * 2];
+}
+
+/* d[k] = GrphPal[ix[k]]。4 ドットずつ、番号を 32 ビットで読み、2 ドットずつ 32 ビットで書く */
+static INLINE void grp8_lookup(uint16_t *d, const uint8_t *ix, uint32_t n)
+{
+	uint32_t k = 0;
+	GRP8_SCALAR_LOOP
+	for (; k + 4 <= n; k += 4) {
+		uint32_t q, w0, w1;
+		memcpy(&q, ix + k, 4);
+		w0 = (uint32_t)GrphPal[q & 0xff] | ((uint32_t)GrphPal[(q >> 8) & 0xff] << 16);
+		w1 = (uint32_t)GrphPal[(q >> 16) & 0xff] | ((uint32_t)GrphPal[q >> 24] << 16);
+		memcpy(d + k, &w0, 4);
+		memcpy(d + k + 2, &w1, 4);
+	}
+	for (; k < n; k++)
+		d[k] = GrphPal[ix[k]];
+}
+
 void FASTCALL Grp_DrawLine8(int page, int opaq)
+{
+	uint8_t lo[1024], hi[1024];
+	uint16_t tmp[1024];
+	const uint8_t *idx;
+	uint16_t *destp;
+	uint32_t x, x0, y, y0, n, run, k;
+
+	n = TextDotX;
+	if (n > 1024) {
+		Grp_DrawLine8_C(page, opaq);
+		return;
+	}
+	if (n == 0)
+		return;
+
+	page &= 1;
+
+	y = GrphScrollY[page * 2] + VLINE;
+	y0 = GrphScrollY[page * 2 + 1] + VLINE;
+	if ((CRTC_Regs[0x29] & 0x1c) == 0x1c) {
+		y += VLINE;
+		y0 += VLINE;
+	}
+	y = ((y & 0x1ff) << 10) + page;
+	y0 = ((y0 & 0x1ff) << 10) + page;
+
+	x = GrphScrollX[page * 2] & 0x1ff;
+	x0 = GrphScrollX[page * 2 + 1] & 0x1ff;
+
+	/* 下位 4 ビットの面: 行の終わりで 1 度だけ行の頭へ戻り、その後はまっすぐ進む（C 版と同じ） */
+	run = 512 - x;
+	if (run < n) {
+		grp8_even_bytes(lo, GVRAM + y + x * 2, run);
+		grp8_even_bytes(lo + run, GVRAM + y, n - run);
+	} else {
+		grp8_even_bytes(lo, GVRAM + y + x * 2, n);
+	}
+
+	if (y == y0 && x == x0 && n <= 512) {
+		/* 2 つの面が同じ番地なら、番号はそのバイトそのもの */
+		idx = lo;
+	} else {
+		/* 上位 4 ビットの面: 512 ドットごとに行の頭へ戻る */
+		uint32_t pos = x0, done = 0;
+		while (done < n) {
+			uint32_t len = 512 - pos;
+			if (len > n - done)
+				len = n - done;
+			grp8_even_bytes(hi + done, GVRAM + y0 + pos * 2, len);
+			done += len;
+			pos = 0;
+		}
+		{
+			const uint8x16_t mhi = vdupq_n_u8(0xf0);
+			for (k = 0; k + 16 <= n; k += 16)
+				vst1q_u8(hi + k, vbslq_u8(mhi, vld1q_u8(hi + k), vld1q_u8(lo + k)));
+			for (; k < n; k++)
+				hi[k] = (hi[k] & 0xf0) | (lo[k] & 0x0f);
+		}
+		idx = hi;
+	}
+
+	destp = Grp_LineBuf;
+	if (opaq) {
+		grp8_lookup(destp, idx, n);
+	} else {
+		/* 番号 0 は透明（元の値を残す）。全部引いてから NEON で選ぶ */
+		grp8_lookup(tmp, idx, n);
+		for (k = 0; k + 8 <= n; k += 8) {
+			uint16x8_t nz = vmovl_u8(vtst_u8(vld1_u8(idx + k), vld1_u8(idx + k)));
+			nz = vorrq_u16(nz, vshlq_n_u16(nz, 8));
+			vst1q_u16(destp + k, vbslq_u16(nz, vld1q_u16(tmp + k), vld1q_u16(destp + k)));
+		}
+		for (; k < n; k++)
+			if (idx[k])
+				destp[k] = tmp[k];
+	}
+}
+
+static void Grp_DrawLine8_C(int page, int opaq)
+#else
+void FASTCALL Grp_DrawLine8(int page, int opaq)
+#endif
 {
 	uint16_t *srcp, *destp;
 	uint32_t x, x0;

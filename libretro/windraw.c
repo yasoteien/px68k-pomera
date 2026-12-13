@@ -128,6 +128,35 @@ void FASTCALL WinDraw_Draw(void)
 			ScrBuf##SUFFIX[adr] = w; \
 	}
 
+#if defined(__ARM_NEON) && !defined(MSB_FIRST) && !defined(PX68K_NO_NEON)
+/*
+ * NEON 向けの重ね合わせ。0 のドット（透明）は元の値を残す、の繰り返しを
+ * 「読んで選んで書き戻す」形にして、自動のベクトル化を効かせる。結果は元の C と同じ。
+ * TextDotX が 1024 を超える時は元の C の繰り返しに任せる。
+ */
+#define WD_VEC 1
+/* d[i] = s[i] ? s[i] : d[i] */
+static INLINE void wd_put_nz(uint16_t *__restrict d, const uint16_t *__restrict s, uint32_t n)
+{
+	uint32_t i;
+	for (i = 0; i < n; i++) {
+		uint16_t w = s[i];
+		d[i] = w ? w : d[i];
+	}
+}
+/* (f[i] & bit) かつ s[i] != 0 の時だけ d[i] = s[i] */
+static INLINE void wd_put_nz_flag(uint16_t *__restrict d, const uint16_t *__restrict s,
+		const uint8_t *__restrict f, uint8_t bit, uint32_t n)
+{
+	uint32_t i;
+	for (i = 0; i < n; i++) {
+		uint16_t w = s[i];
+		d[i] = ((f[i] & bit) && w) ? w : d[i];
+	}
+}
+#define WD_VEC_OK() (TextDotX <= 1024)
+#endif
+
 static INLINE void WinDraw_DrawGrpLine(int opaq)
 {
 #define _DGL_SUB(SUFFIX) WD_SUB(SUFFIX, Grp_LineBuf[i])
@@ -139,6 +168,12 @@ static INLINE void WinDraw_DrawGrpLine(int opaq)
 	if (opaq) {
 		WD_MEMCPY(Grp_LineBuf);
 	} else {
+#ifdef WD_VEC
+		if (WD_VEC_OK()) {
+			wd_put_nz(&ScrBuf[adr], Grp_LineBuf, TextDotX);
+			return;
+		}
+#endif
 		WD_LOOP(0,  TextDotX, _DGL_SUB);
 	}
 }
@@ -154,6 +189,12 @@ static INLINE void WinDraw_DrawGrpLineNonSP(int opaq)
 	if (opaq) {
 		WD_MEMCPY(Grp_LineBufSP2);
 	} else {
+#ifdef WD_VEC
+		if (WD_VEC_OK()) {
+			wd_put_nz(&ScrBuf[adr], Grp_LineBufSP2, TextDotX);
+			return;
+		}
+#endif
 		WD_LOOP(0,  TextDotX, _DGL_NSP_SUB);
 	}
 }
@@ -177,6 +218,15 @@ static INLINE void WinDraw_DrawTextLine(int opaq, int td)
 	if (opaq) {
 		WD_MEMCPY(&BG_LineBuf[16]);
 	} else {
+#ifdef WD_VEC
+		if (WD_VEC_OK()) {
+			if (td)
+				wd_put_nz_flag(&ScrBuf[adr], &BG_LineBuf[16], &Text_TrFlag[16], 1, TextDotX);
+			else
+				wd_put_nz(&ScrBuf[adr], &BG_LineBuf[16], TextDotX);
+			return;
+		}
+#endif
 		if (td) {
 			WD_LOOP(16, TextDotX + 16, _DTL_SUB);
 		} else {
@@ -264,6 +314,15 @@ static INLINE void WinDraw_DrawBGLine(int opaq, int td)
 	if (opaq) {
 		WD_MEMCPY(&BG_LineBuf[16]);
 	} else {
+#ifdef WD_VEC
+		if (WD_VEC_OK()) {
+			if (td)
+				wd_put_nz_flag(&ScrBuf[adr], &BG_LineBuf[16], &Text_TrFlag[16], 2, TextDotX);
+			else
+				wd_put_nz(&ScrBuf[adr], &BG_LineBuf[16], TextDotX);
+			return;
+		}
+#endif
 		if (td) {
 			WD_LOOP(16, TextDotX + 16, _DBL_SUB);
 		} else {
@@ -332,6 +391,12 @@ static INLINE void WinDraw_DrawPriLine(void)
 	uint16_t w;
 	int i;
 
+#ifdef WD_VEC
+	if (WD_VEC_OK()) {
+		wd_put_nz(&ScrBuf[adr], Grp_LineBufSP, TextDotX);
+		return;
+	}
+#endif
 	WD_LOOP(0, TextDotX, _DPL_SUB);
 }
 
