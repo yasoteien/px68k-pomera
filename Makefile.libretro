@@ -87,6 +87,22 @@ else ifeq ($(platform), pomera)
 	# LTO はリンクの時にも最適化するので、リンクの指定にも同じ最適化と CPU の指定を渡す
 	POMERA_OPT := -O3 -flto=auto
 	EXTRA_LDF += -flto=auto -O3 $(A7ARCH) -ffast-math -fomit-frame-pointer
+	# PGO（Pomera で動かして集めたプロファイルを使って組む）。既定は使わない。手順は pomera/PGO.md
+	#   PGO=gen  実行するとプロファイル（.gcda）を PGO_DIR に書く版を組む
+	#   PGO=use  PGO_DIR のプロファイルを使って組む（ソースがプロファイルを集めた時と違うと、組み立てが誤りで止まる）
+	# .gcda の名前は、この木からの相対パスで決まる（-fprofile-prefix-path）ので、木の置き場が変わっても使える
+	PGO_DIR ?= $(CURDIR)/pomera/pgo
+ifeq ($(PGO),gen)
+	POMERA_OPT += -fprofile-generate=$(PGO_DIR) -fprofile-prefix-path=$(CURDIR) -fprofile-update=atomic
+	EXTRA_LDF += -fprofile-generate=$(PGO_DIR) -fprofile-update=atomic
+else ifeq ($(PGO),use)
+ifeq ($(wildcard $(PGO_DIR)/*.gcda),)
+$(error PGO=use ですが、$(PGO_DIR) にプロファイル（.gcda）がありません)
+endif
+	# 通らなかった所（訓練に使わなかった画面の形など）を大きさ優先で組まないよう、-fprofile-partial-training を付ける
+	POMERA_OPT += -fprofile-use=$(PGO_DIR) -fprofile-prefix-path=$(CURDIR) -fprofile-partial-training -Wno-missing-profile
+	EXTRA_LDF += -fprofile-use=$(PGO_DIR) -fprofile-partial-training
+endif
 
 # OS X
 else ifeq ($(platform), osx)
