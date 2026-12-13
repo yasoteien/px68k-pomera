@@ -59,10 +59,61 @@ static volatile double cur_fps; static double guest_acc_ms;
 
 static double now_ms(void) { struct timespec t; clock_gettime(CLOCK_MONOTONIC, &t); return t.tv_sec * 1e3 + t.tv_nsec / 1e6; }
 
+/* ログ: 計算・音声・描画のスレッドからは stderr へ直接書かない。stderr が SD カード上のファイルの時、
+ * カーネルが書き戻しをしている間は write が 1 秒前後戻らないことがあり（実測 973ms）、音声スレッドが止まると
+ * ALSA のバッファが尽きて音が途切れる。1 行ずつノンブロッキングのパイプへ入れ、優先度を上げないログスレッドが
+ * stderr へ書く。パイプが満杯の時は、その行を捨てて数える（log_dropped） */
+#include <errno.h>
+#include <fcntl.h>
+#include <limits.h>
+#include <unistd.h>
+static int log_wfd = -1, log_rfd = -1; static long log_dropped; static unsigned long log_in, log_out; /* パイプへ入れた・stderr へ書き終えたバイト数 */
+static void *log_thread(void *p)
+{
+   (void)p; char b[4096];
+   for (;;) {
+      ssize_t n = read(log_rfd, b, sizeof b);
+      if (n > 0) { fwrite(b, 1, (size_t)n, stderr); __atomic_add_fetch(&log_out, (unsigned long)n, __ATOMIC_RELEASE); }
+      else if (n == 0 || errno != EINTR) break;
+   }
+   return NULL;
+}
+/* 終了時（atexit）に、パイプへ入れた行をログスレッドが stderr へ書き終えるまで待つ（最大 2 秒） */
+static void log_flush(void)
+{
+   if (log_wfd < 0) return;
+   for (int i = 0; i < 2000; i++) {
+      if (__atomic_load_n(&log_out, __ATOMIC_ACQUIRE) == __atomic_load_n(&log_in, __ATOMIC_ACQUIRE)) break;
+      usleep(1000);
+   }
+}
+static void log_start(void)
+{
+   int fd[2]; pthread_t t;
+   if (pipe(fd) != 0) return;
+   fcntl(fd[1], F_SETFL, O_NONBLOCK);
+   log_rfd = fd[0];
+   if (pthread_create(&t, NULL, log_thread, NULL) != 0) { close(fd[0]); close(fd[1]); log_rfd = -1; return; }
+   pthread_detach(t);
+   log_wfd = fd[1];
+   atexit(log_flush);
+}
+static void logv(const char *fmt, va_list ap)
+{
+   char b[PIPE_BUF]; /* PIPE_BUF 以下の write は分割されない */
+   int n = vsnprintf(b, sizeof b, fmt, ap);
+   if (n < 0) return;
+   if (n >= (int)sizeof b) n = sizeof b - 1;
+   if (log_wfd < 0) { fwrite(b, 1, (size_t)n, stderr); return; }
+   if (write(log_wfd, b, (size_t)n) == n) __atomic_add_fetch(&log_in, (unsigned long)n, __ATOMIC_RELEASE);
+   else log_dropped++;
+}
+static void logf_(const char *fmt, ...) { va_list ap; va_start(ap, fmt); logv(fmt, ap); va_end(ap); }
+
 static void core_log(enum retro_log_level lv, const char *fmt, ...)
 {
    if (lv < RETRO_LOG_WARN) return;
-   va_list ap; va_start(ap, fmt); vfprintf(stderr, fmt, ap); va_end(ap);
+   va_list ap; va_start(ap, fmt); logv(fmt, ap); va_end(ap);
 }
 
 /* --midi DEV: コアの MIDI ボード（CZ-6BM1）の出力を ALSA rawmidi へ流す */
@@ -127,8 +178,8 @@ static bool midi_write(uint8_t b, uint32_t delta)
 {
    (void)delta;
    if (!midi_out) {
-      if (snd_rawmidi_open(NULL, &midi_out, opt_midi, SND_RAWMIDI_NONBLOCK) < 0) { fprintf(stderr, "midi open failed: %s\n", opt_midi); opt_midi = NULL; return false; }
-      fprintf(stderr, "midi=%s type=%s\n", opt_midi, opt_midi_type);
+      if (snd_rawmidi_open(NULL, &midi_out, opt_midi, SND_RAWMIDI_NONBLOCK) < 0) { logf_("midi open failed: %s\n", opt_midi); opt_midi = NULL; return false; }
+      logf_("midi=%s type=%s\n", opt_midi, opt_midi_type);
       pthread_t t; pthread_create(&t, NULL, midi_thread, NULL); pthread_detach(t);
    }
    /* コアはショートメッセージを常に 3 バイトで送る。2 バイトメッセージ（Cx・Dx）の 3 バイト目を破棄する */
@@ -273,7 +324,7 @@ static void rt_self(int prio)
 {
    /* リアルタイム優先度（Pomera は一般ユーザーでも rtprio 50 まで）。失敗しても続ける */
    struct sched_param sp = { .sched_priority = prio };
-   if (pthread_setschedparam(pthread_self(), SCHED_FIFO, &sp) != 0) fprintf(stderr, "rt prio %d: not allowed\n", prio);
+   if (pthread_setschedparam(pthread_self(), SCHED_FIFO, &sp) != 0) logf_("rt prio %d: not allowed\n", prio);
 }
 
 static void pin_self(int cpu)
@@ -284,17 +335,34 @@ static void pin_self(int cpu)
    pthread_setaffinity_np(pthread_self(), sizeof set, &set);
 }
 
+/* 1 ピリオドを書く。xrun（アンダーラン）なら回復して、同じ分をもう一度書く。回復できない時（機器を抜いた時など）は
+ * 1 ピリオド分眠る。このスレッドが回り続けると、同じ CPU1 で下の優先度にいる FM 音源の合成のスレッドが動けず、
+ * それを待つ計算のスレッドも止まるため */
+static void pcm_write(snd_pcm_t *pcm, const int16_t *buf, snd_pcm_uframes_t n)
+{
+   snd_pcm_sframes_t w = snd_pcm_writei(pcm, buf, n);
+   if (w >= 0) return;
+   audio_xrun++;
+   if (snd_pcm_recover(pcm, (int)w, 1) == 0 && snd_pcm_writei(pcm, buf, n) >= 0) return;
+   usleep((useconds_t)(n * 1000000ULL / audio_rate));
+}
+
 static void *audio_thread(void *p)
 {
    (void)p; pin_self(1);
    snd_pcm_t *pcm;
-   if (snd_pcm_open(&pcm, opt_audio, SND_PCM_STREAM_PLAYBACK, 0) < 0) { fprintf(stderr, "audio open failed: %s\n", opt_audio); return NULL; }
+   if (snd_pcm_open(&pcm, opt_audio, SND_PCM_STREAM_PLAYBACK, 0) < 0) { logf_("audio open failed: %s\n", opt_audio); return NULL; }
    /* ALSA 側のバッファ量は 120ms を目安にする */
-   if (snd_pcm_set_params(pcm, SND_PCM_FORMAT_S16_LE, SND_PCM_ACCESS_RW_INTERLEAVED, 2, audio_rate, 1, 120000) < 0) { fprintf(stderr, "audio params failed\n"); return NULL; }
-   enum { PER = 512, START = 4096, HIGH = 8192 }; /* 再生開始しきい値は約 93ms、過剰バッファの目安は約 186ms */
+   if (snd_pcm_set_params(pcm, SND_PCM_FORMAT_S16_LE, SND_PCM_ACCESS_RW_INTERLEAVED, 2, audio_rate, 1, 120000) < 0) { logf_("audio params failed\n"); return NULL; }
+   /* 再生開始しきい値は約 93ms、過剰バッファの目安は約 186ms。LIMIT（約 372ms）を超えてたまった時
+    * （このスレッドか ALSA の出力が止まっていた後）は、間引きで詰めると 2 倍速の音が 1 秒以上続くので、
+    * 古い分を一度に捨てて START まで戻す */
+   enum { PER = 512, START = 4096, HIGH = 8192, LIMIT = 16384, TARGET = 1536 };
    int16_t buf[(PER * 2) * 2];
    while (!audio_quit && ring_w - ring_r < START) usleep(1000);
-   double last_rep = now_ms(); long dropped = 0, inserted = 0, prev_starve = 0;
+   double last_rep = now_ms(); long dropped = 0, inserted = 0, prev_starve = 0, skipped = 0, stretched = 0, squeezed = 0;
+   double loop_t = 0, gap_max = 0; /* 1 周の間隔の最大（このスレッドが止まっていた長さの目安） */
+   const int adj_on = !(getenv("X68AUDIOADJ") && !strcmp(getenv("X68AUDIOADJ"), "0")); /* X68AUDIOADJ=0: 下のたまりの調整をしない（試験用） */
    /* 出力先が null の時は書き込みがすぐ返るので、書いた量に相当する時間だけ待つ（待たないと、このスレッドが CPU1 を使い切る） */
    const int pace_null = snd_pcm_type(pcm) == SND_PCM_TYPE_NULL;
    const double null_t0 = now_ms(); unsigned long null_frames = 0;
@@ -304,6 +372,7 @@ static void *audio_thread(void *p)
          if (due > n + 1) { usleep((useconds_t)((due - n) * 1000)); continue; }
          null_frames += PER;
       }
+      { double n = now_ms(); if (loop_t > 0 && n - loop_t > gap_max) gap_max = n - loop_t; loop_t = n; }
       unsigned long avail = ring_w - ring_r;
       if (avail < PER) {
          /* バッファ不足: ALSA 側にまだ 1 ピリオド（period）以上残っていれば、無音を差し込まずに待つ */
@@ -317,27 +386,41 @@ static void *audio_thread(void *p)
             buf[i * 2] = l; buf[i * 2 + 1] = r;
          }
          __sync_synchronize(); ring_r += avail; inserted += PER - avail;
-         snd_pcm_sframes_t w = snd_pcm_writei(pcm, buf, PER);
-         if (w < 0) { audio_xrun++; snd_pcm_recover(pcm, (int)w, 1); }
+         pcm_write(pcm, buf, PER);
          continue;
       }
+      if (avail > LIMIT) { /* たまりすぎ（止まっていた後）: 古い分を捨てる */
+         __sync_synchronize(); ring_r += avail - START; skipped += avail - START; avail = START;
+      }
+      /* たまりの調整: エミュレータの音の速さと出力先の速さはわずかに違う（液晶のリフレッシュレートが目標値と
+       * わずかに違うため、など）。そのままでは ring が少しずつ尽き、上の「最後の値で埋める」が繰り返される。
+       * ring のたまりを TARGET に保つよう、1 ピリオドで読む量を最大 ±2 フレーム（±0.4%）変える */
+      long adj = adj_on ? ((long)avail - TARGET) / 512 : 0; if (adj > 2) adj = 2; if (adj < -2) adj = -2;
+      size_t take = (size_t)((long)PER + adj);
+      if (take > avail) take = avail;
+      if (take < PER) stretched += PER - take; else squeezed += take - PER;
       /* たまりすぎ: 目安を超えた量に応じて、1 ピリオドで最大 1 ピリオド分まで間引いて詰める */
-      size_t take = PER;
       if (avail > HIGH) {
          size_t extra = (avail - HIGH) / 8; if (extra < 1) extra = 1; if (extra > PER) extra = PER;
-         if (avail >= PER + extra) { take = PER + extra; dropped += extra; }
+         if (avail >= PER + extra) { squeezed -= take - PER; take = PER + extra; dropped += extra; }
       }
-      for (size_t o = 0; o < PER; o++) { /* take 個から PER 個へ等間隔に間引く */
-         unsigned long k = (ring_r + (unsigned long)o * take / PER) % RING_FRAMES;
-         buf[o * 2] = ring[k * 2]; buf[o * 2 + 1] = ring[k * 2 + 1];
+      for (size_t o = 0; o < PER; o++) { /* take 個から PER 個へ線形補間で伸縮する（take == PER の時はそのまま写す） */
+         unsigned long q = (unsigned long)o * take, i = q / PER, f = q % PER;
+         unsigned long k = (ring_r + i) % RING_FRAMES;
+         int l = ring[k * 2], r = ring[k * 2 + 1];
+         if (f) { /* take < PER の時、i + 1 < take + 1 <= avail。take > PER の時、i + 1 <= take - 1 */
+            unsigned long k2 = (k + 1) % RING_FRAMES;
+            l += (int)((ring[k2 * 2] - l) * (long)f / PER); r += (int)((ring[k2 * 2 + 1] - r) * (long)f / PER);
+         }
+         buf[o * 2] = (int16_t)l; buf[o * 2 + 1] = (int16_t)r;
       }
       __sync_synchronize();
       ring_r += take;
-      snd_pcm_sframes_t w = snd_pcm_writei(pcm, buf, PER);
-      if (w < 0) { audio_xrun++; snd_pcm_recover(pcm, (int)w, 1); }
+      pcm_write(pcm, buf, PER);
       if (now_ms() - last_rep > 5000) {
-         fprintf(stderr, "[audio] ring=%lu starve+%ld (total %ld) inserted=%ld dropped=%ld xrun=%ld overflow=%ld\n",
-                 ring_w - ring_r, audio_starve - prev_starve, audio_starve, inserted, dropped, audio_xrun, ring_overflow);
+         logf_("[audio] ring=%lu starve+%ld (total %ld) inserted=%ld dropped=%ld skipped=%ld stretched=%ld squeezed=%ld xrun=%ld overflow=%ld gap_max=%.0fms\n",
+               ring_w - ring_r, audio_starve - prev_starve, audio_starve, inserted, dropped, skipped, stretched, squeezed, audio_xrun, ring_overflow, gap_max);
+         gap_max = 0;
          prev_starve = audio_starve; last_rep = now_ms();
       }
    }
@@ -414,12 +497,12 @@ static void kbd_open(void)
       if (fd < 0) continue;
       ioctl(fd, EVIOCGNAME(sizeof name), name);
       if (strstr(name, "keyd virtual keyboard")) {
-         if (ioctl(fd, EVIOCGRAB, 1) == 0) { kbd_fd = fd; fprintf(stderr, "keyboard=%s (%s, grabbed)\n", path, name); break; }
+         if (ioctl(fd, EVIOCGRAB, 1) == 0) { kbd_fd = fd; logf_("keyboard=%s (%s, grabbed)\n", path, name); break; }
       }
       close(fd);
    }
    closedir(d);
-   if (kbd_fd < 0) fprintf(stderr, "keyboard: keyd virtual keyboard not found\n");
+   if (kbd_fd < 0) logf_("keyboard: keyd virtual keyboard not found\n");
 }
 
 static double now_ms(void);
@@ -446,7 +529,7 @@ static void pad_event(const SDL_Event *e)
 {
    static SDL_GameController *gc[2];
    if (e->type == SDL_CONTROLLERDEVICEADDED) {
-      for (int p = 0; p < 2; p++) if (!gc[p]) { gc[p] = SDL_GameControllerOpen(e->cdevice.which); fprintf(stderr, "pad%d=%s\n", p + 1, SDL_GameControllerName(gc[p])); break; }
+      for (int p = 0; p < 2; p++) if (!gc[p]) { gc[p] = SDL_GameControllerOpen(e->cdevice.which); logf_("pad%d=%s\n", p + 1, SDL_GameControllerName(gc[p])); break; }
       return;
    }
    for (int p = 0; p < 2; p++) {
@@ -589,10 +672,10 @@ static void *core_thread(void *p)
          if (rep_t == 0) rep_t = now_ms();
          sum += tc; if (tc > mx) mx = tc; cnt++;
          if (now_ms() - rep_t > 5000) {
-            fprintf(stderr, "[core] fps=%.2f budget=%.1fms avg=%.1fms max=%.1fms late+%ld behind=%.0fms\n",
-                    cur_fps, fd, sum / cnt, mx, late_frames - late0, (now_ms() - core_t0) - guest_acc_ms);
-            if (opt_sync_display) fprintf(stderr, "[video] queue=%lu repeats=%ld drops=%ld\n", q_w - q_r, q_repeats, q_drops);
-            if (opt_midi) { static long mb0; fprintf(stderr, "[midi] bytes/s=%.0f backlog=%lu overflow=%ld late=%ld late_max=%.0fms stuck_dropped=%ld skew=%.0fms\n", (midi_bytes - mb0) / 5.0, midi_w - midi_r, midi_ring_overflow, midi_late, midi_late_max, midi_stuck, (now_ms() - midi_t0()) - guest_acc_ms); midi_late_max = 0; mb0 = midi_bytes; }
+            logf_("[core] fps=%.2f budget=%.1fms avg=%.1fms max=%.1fms late+%ld behind=%.0fms\n",
+                  cur_fps, fd, sum / cnt, mx, late_frames - late0, (now_ms() - core_t0) - guest_acc_ms);
+            if (opt_sync_display) logf_("[video] queue=%lu repeats=%ld drops=%ld\n", q_w - q_r, q_repeats, q_drops);
+            if (opt_midi) { static long mb0; logf_("[midi] bytes/s=%.0f backlog=%lu overflow=%ld late=%ld late_max=%.0fms stuck_dropped=%ld skew=%.0fms\n", (midi_bytes - mb0) / 5.0, midi_w - midi_r, midi_ring_overflow, midi_late, midi_late_max, midi_stuck, (now_ms() - midi_t0()) - guest_acc_ms); midi_late_max = 0; mb0 = midi_bytes; }
             rep_t = now_ms(); sum = mx = 0; cnt = 0; late0 = late_frames;
          }
       }
@@ -641,7 +724,7 @@ static void sync_display(SDL_Renderer *ren, double hz)
    if (!ready) {
       ready = 1;
       SDL_SysWMinfo wi; SDL_VERSION(&wi.version);
-      if (!SDL_GetWindowWMInfo(SDL_RenderGetWindow(ren), &wi) || wi.subsystem != SDL_SYSWM_KMSDRM) { fprintf(stderr, "sync-display: not kmsdrm\n"); return; }
+      if (!SDL_GetWindowWMInfo(SDL_RenderGetWindow(ren), &wi) || wi.subsystem != SDL_SYSWM_KMSDRM) { logf_("sync-display: not kmsdrm\n"); return; }
       fd = wi.info.kmsdrm.drm_fd;
       drmModeRes *res = drmModeGetResources(fd);
       for (int i = 0; res && i < res->count_connectors; i++) {
@@ -662,11 +745,11 @@ static void sync_display(SDL_Renderer *ren, double hz)
    }
    if (fd < 0 || !crtc_id) return;
    drmModeModeInfo m;
-   if (!make_mode(&base, hz, &m)) { fprintf(stderr, "sync-display: %.2fHz のモードを生成できません\n", hz); return; }
+   if (!make_mode(&base, hz, &m)) { logf_("sync-display: %.2fHz のモードを生成できません\n", hz); return; }
    drmModeCrtc *crtc = drmModeGetCrtc(fd, crtc_id);
    if (!crtc) return;
    int r = drmModeSetCrtc(fd, crtc_id, crtc->buffer_id, 0, 0, &conn_id, 1, &m);
-   fprintf(stderr, "sync-display: %s (v=%u h=%u) -> %d\n", m.name, m.vtotal, m.htotal, r);
+   logf_("sync-display: %s (v=%u h=%u) -> %d\n", m.name, m.vtotal, m.htotal, r);
    if (r == 0) sd_changed = 1;
    drmModeFreeCrtc(crtc);
 }
@@ -677,7 +760,7 @@ static void sync_display_restore(void)
    drmModeCrtc *crtc = drmModeGetCrtc(sd_fd, sd_crtc_id);
    if (!crtc) return;
    int r = drmModeSetCrtc(sd_fd, sd_crtc_id, crtc->buffer_id, 0, 0, &sd_conn_id, 1, &sd_orig);
-   fprintf(stderr, "sync-display: restore %s -> %d\n", sd_orig.name, r);
+   logf_("sync-display: restore %s -> %d\n", sd_orig.name, r);
    drmModeFreeCrtc(crtc);
    sd_changed = 0;
 }
@@ -800,6 +883,7 @@ int main(int argc, char **argv)
       return 2;
    }
 
+   log_start();
    /* TZ が無いと glibc は localtime() のたびに /etc/localtime を stat する。元のコアは RTC のレジスタを読むたびに
     * localtime() を呼んでいた（改変前は RCP のパネル表示で 1 フレームあたり約 290 回。今のコアは 1 秒間キャッシュする）。
     * TZ を設定しておけば読み直さない */
@@ -819,7 +903,7 @@ int main(int argc, char **argv)
    if (getenv("X68TRACE")) trace_fp = fopen(getenv("X68TRACE"), "w");
    *(void **)&core_vline_frac = dlsym(h, "px68k_vline_frac");
    *(void **)&core_take_drawn = dlsym(h, "px68k_take_drawn_lines");
-   fprintf(stderr, "vline_frac=%s\n", core_vline_frac ? "yes" : "no");
+   logf_("vline_frac=%s\n", core_vline_frac ? "yes" : "no");
 
    retro_set_environment(env_cb);
    retro_init();
@@ -842,7 +926,7 @@ int main(int argc, char **argv)
       if (!ren) { fprintf(stderr, "renderer: %s\n", SDL_GetError()); return 1; }
       SDL_RendererInfo ri; SDL_GetRendererInfo(ren, &ri);
       const unsigned char *(*glGetString)(unsigned) = SDL_GL_GetProcAddress("glGetString");
-      fprintf(stderr, "video=%s display=%dx%d@%d renderer=%s GL_RENDERER=%s vsync=%d\n", SDL_GetCurrentVideoDriver(), dm.w, dm.h, dm.refresh_rate,
+      logf_("video=%s display=%dx%d@%d renderer=%s GL_RENDERER=%s vsync=%d\n", SDL_GetCurrentVideoDriver(), dm.w, dm.h, dm.refresh_rate,
               ri.name, glGetString ? (const char *)glGetString(0x1F01) : "?", opt_vsync);
       SDL_ShowCursor(SDL_DISABLE);
       SDL_SetRelativeMouseMode(SDL_TRUE); /* マウスは相対移動量として X68000 側へ渡す */
@@ -850,16 +934,16 @@ int main(int argc, char **argv)
    }
 
    retro_run(); /* 1 回目は初期化だけ */
-   if (!ft_cb) fprintf(stderr, "warn: frame time callback not set\n");
+   if (!ft_cb) logf_("warn: frame time callback not set\n");
    retro_get_system_av_info(&av); fps = av.timing.fps;
    if (cur_fps <= 0) cur_fps = fps;
-   fprintf(stderr, "fps_after_init=%.3f\n", cur_fps);
+   logf_("fps_after_init=%.3f\n", cur_fps);
    long nframes = opt_seconds > 0 ? (long)(opt_seconds * fps * 1.5) + 100 : 0x7fffffffL; /* 0 なら止めるまで */
    if (opt_seconds <= 0) opt_seconds = 1e12;
    double *tcore = calloc(STATN, sizeof(double)), *tpres = calloc(STATN, sizeof(double));
    pthread_t ath;
-   if (opt_audio) { audio_rate = (unsigned)(av.timing.sample_rate + 0.5); ring_w = ring_r = 0; pthread_create(&ath, NULL, audio_thread, NULL); fprintf(stderr, "audio=%s rate=%u\n", opt_audio, audio_rate); }
-   if (opt_threaded && !opt_headless) { int rc = run_threaded(nframes, fps, ren, tcore, tpres); if (opt_audio) { audio_quit = 1; pthread_join(ath, NULL); printf("audio rate=%u starve=%ld xrun=%ld overflow=%ld\n", audio_rate, audio_starve, audio_xrun, ring_overflow); } if (opt_midi || midi_bytes) printf("midi bytes=%ld dropped_pad=%ld\n", midi_bytes, midi_dropped); return rc; }
+   if (opt_audio) { audio_rate = (unsigned)(av.timing.sample_rate + 0.5); ring_w = ring_r = 0; pthread_create(&ath, NULL, audio_thread, NULL); logf_("audio=%s rate=%u\n", opt_audio, audio_rate); }
+   if (opt_threaded && !opt_headless) { int rc = run_threaded(nframes, fps, ren, tcore, tpres); if (opt_audio) { audio_quit = 1; pthread_join(ath, NULL); printf("audio rate=%u starve=%ld xrun=%ld overflow=%ld\n", audio_rate, audio_starve, audio_xrun, ring_overflow); } if (opt_midi || midi_bytes) printf("midi bytes=%ld dropped_pad=%ld\n", midi_bytes, midi_dropped); if (log_dropped) printf("log dropped=%ld\n", log_dropped); return rc; }
    long done = 0; double t0 = now_ms(); int quit = 0;
    for (; done < nframes && !quit && !shutdown_req && guest_acc_ms < opt_seconds * 1000; done++) {
       double fd = 1000.0 / cur_fps;

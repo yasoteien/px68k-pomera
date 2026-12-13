@@ -197,6 +197,8 @@ retro_input_state_t input_state_cb;
 retro_audio_sample_t audio_cb;
 retro_audio_sample_batch_t audio_batch_cb;
 retro_log_printf_t log_cb;
+/* C++ のファイル（fmgen/fmg_wrap.cpp）から警告を出すための口（C++ 側で libretro の型を宣言し直さずに済む） */
+void px68k_log_warn(const char *msg) { if (log_cb) log_cb(RETRO_LOG_WARN, "%s", msg); }
 #ifdef USE_LIBRETRO_VFS
 struct retro_vfs_interface_info vfs_iface_info;
 #endif
