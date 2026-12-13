@@ -177,6 +177,7 @@ static void midi_put(uint8_t b)
 static bool midi_write(uint8_t b, uint32_t delta)
 {
    (void)delta;
+   if (!opt_midi) return false; /* 出力先を開けなかった後は MIDI を送らない（NULL で開き直すと ALSA の assert で落ちるため） */
    if (!midi_out) {
       if (snd_rawmidi_open(NULL, &midi_out, opt_midi, SND_RAWMIDI_NONBLOCK) < 0) { logf_("midi open failed: %s\n", opt_midi); opt_midi = NULL; return false; }
       logf_("midi=%s type=%s\n", opt_midi, opt_midi_type);
