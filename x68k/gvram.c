@@ -43,6 +43,12 @@ int GVRAM_StateAction(StateMem *sm, int load, int data_only)
 #else
 #define GET_WORD_W8(src) (*(uint8_t *)(src) | *((uint8_t *)(src) + 1) << 8)
 #endif
+/* GET_WORD_W8 の下位 8 ビットだけ（そのバイトだけを読む） */
+#ifdef MSB_FIRST
+#define GET_LO_W8(src) (*((uint8_t *)(src) + 1))
+#else
+#define GET_LO_W8(src) (*(uint8_t *)(src))
+#endif
 
 void GVRAM_Init(void)
 {
@@ -481,13 +487,27 @@ static INLINE void grp8_lookup(uint16_t *d, const uint8_t *ix, uint32_t n)
 		d[k] = GrphPal[ix[k]];
 }
 
+/* 1 つの面の 1 行（row は行の頭 + page）から、x ドット目から n ドット分の 1 つおきのバイトを、512 ドットで回して取り出す */
+static INLINE void grp8_plane_row(uint8_t *d, const uint8_t *row, uint32_t x, uint32_t n)
+{
+	uint32_t done = 0;
+	while (done < n) {
+		uint32_t len = 512 - x;
+		if (len > n - done)
+			len = n - done;
+		grp8_even_bytes(d + done, row + x * 2, len);
+		done += len;
+		x = 0;
+	}
+}
+
 void FASTCALL Grp_DrawLine8(int page, int opaq)
 {
 	uint8_t lo[1024], hi[1024];
 	uint16_t tmp[1024];
 	const uint8_t *idx;
 	uint16_t *destp;
-	uint32_t x, x0, y, y0, n, run, k;
+	uint32_t x, x0, y, y0, n, k;
 
 	n = TextDotX;
 	if (n > 1024) {
@@ -511,29 +531,15 @@ void FASTCALL Grp_DrawLine8(int page, int opaq)
 	x = GrphScrollX[page * 2] & 0x1ff;
 	x0 = GrphScrollX[page * 2 + 1] & 0x1ff;
 
-	/* 下位 4 ビットの面: 行の終わりで 1 度だけ行の頭へ戻り、その後はまっすぐ進む（C 版と同じ） */
-	run = 512 - x;
-	if (run < n) {
-		grp8_even_bytes(lo, GVRAM + y + x * 2, run);
-		grp8_even_bytes(lo + run, GVRAM + y, n - run);
-	} else {
-		grp8_even_bytes(lo, GVRAM + y + x * 2, n);
-	}
+	/* 下位 4 ビットの面: 512 ドットごとに行の頭へ戻る（実機・MAME と同じ。C 版も同じ） */
+	grp8_plane_row(lo, GVRAM + y, x, n);
 
-	if (y == y0 && x == x0 && n <= 512) {
+	if (y == y0 && x == x0) {
 		/* 2 つの面が同じ番地なら、番号はそのバイトそのもの */
 		idx = lo;
 	} else {
-		/* 上位 4 ビットの面: 512 ドットごとに行の頭へ戻る */
-		uint32_t pos = x0, done = 0;
-		while (done < n) {
-			uint32_t len = 512 - pos;
-			if (len > n - done)
-				len = n - done;
-			grp8_even_bytes(hi + done, GVRAM + y0 + pos * 2, len);
-			done += len;
-			pos = 0;
-		}
+		/* 上位 4 ビットの面: 同じく 512 ドットごとに行の頭へ戻る */
+		grp8_plane_row(hi, GVRAM + y0, x0, n);
 		{
 			const uint8x16_t mhi = vdupq_n_u8(0xf0);
 			for (k = 0; k + 16 <= n; k += 16)
@@ -593,27 +599,21 @@ void FASTCALL Grp_DrawLine8(int page, int opaq)
 
 	x = (x ^ 0x1ff) + 1;
 
-	v = 0;
 	i = 0;
 
+	/*
+	 * 下位 4 ビットの面も、上位 4 ビットの面と同じく 512 ドットごとに行の頭へ戻す（実機・MAME と同じ）。
+	 * 以前は 1 度だけ戻してまっすぐ進んだので、512 ドットを超える幅では次の行を、最後の行では GVRAM の外を読んでいた。
+	 * 使うのは下位 4 ビットだけなので、1 バイトだけ読む（行の終わりで次のバイトへはみ出さない）
+	 */
 	if (opaq) {
-		if (x < TextDotX) {
-			for (; i < x; ++i) {
-				v = GET_WORD_W8(srcp);
-				srcp++;
-				v = GrphPal[(GVRAM[off] & 0xf0) | (v & 0x0f)];
-				*destp++ = v;
-
-				off += 2;
-				if ((off & 0x3fe) == 0x000)
-					off -= 0x400;
-			}
-			srcp -= 0x200;
-		}
-
 		for (; i < TextDotX; ++i) {
-			v = GET_WORD_W8(srcp);
+			v = GET_LO_W8(srcp);
 			srcp++;
+			if (--x == 0) {
+				srcp -= 0x200;
+				x = 512;
+			}
 			v = GrphPal[(GVRAM[off] & 0xf0) | (v & 0x0f)];
 			*destp++ = v;
 
@@ -622,25 +622,13 @@ void FASTCALL Grp_DrawLine8(int page, int opaq)
 				off -= 0x400;
 		}
 	} else {
-		if (x < TextDotX) {
-			for (; i < x; ++i) {
-				v = GET_WORD_W8(srcp);
-				srcp++;
-				v = (GVRAM[off] & 0xf0) | (v & 0x0f);
-				if (v != 0x00)
-					*destp = GrphPal[v];
-				destp++;
-
-				off += 2;
-				if ((off & 0x3fe) == 0x000)
-					off -= 0x400;
-			}
-			srcp -= 0x200;
-		}
-
 		for (; i < TextDotX; ++i) {
-			v = GET_WORD_W8(srcp);
+			v = GET_LO_W8(srcp);
 			srcp++;
+			if (--x == 0) {
+				srcp -= 0x200;
+				x = 512;
+			}
 			v = (GVRAM[off] & 0xf0) | (v & 0x0f);
 			if (v != 0x00)
 				*destp = GrphPal[v];
