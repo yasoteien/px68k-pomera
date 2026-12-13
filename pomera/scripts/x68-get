@@ -174,10 +174,14 @@ mkhdd_xc() { # mkhdd_xc <出力.hdf> [mkfd の追加の引数...]: C:\XC に XC�
 		--mkdir '\TMP' --add "\\WORK\\HELLO.C=$h" "$@" >/dev/null
 }
 # 環境変数は XC の ETC\HD.BAT が作る AUTOEXEC.BAT と同じく、PATH と SET で設定する（CONFIG.SYS の ENVSET で読ませる STARTUP.ENV は反映されなかった）
+keephdd() { # keephdd <HDD イメージ>: 既にあれば作り直さない（C:\WORK のソースや、インストールしたツールを消さないため）
+	[ -s "$1" ] || return 1
+	echo "$(basename "$1"): 既に存在するため再作成しません（中のファイルを残すため）。再作成する場合は削除してから再実行してください" >&2
+}
 XCENV='SET include=C:\XC\INCLUDE\nSET lib=C:\XC\LIB\nSET cc=C:\XC\CC\nSET temp=C:\TMP\n'
 get_xc() { # C Compiler PRO-68K ver2.1（XC）。HDD イメージ xc.hdf（C:）と起動用 FD xc.xdf
 	xc_unpack || return 1
-	mkhdd_xc "$X68_HOME/games/xc.hdf" || return 1
+	keephdd "$X68_HOME/games/xc.hdf" || mkhdd_xc "$X68_HOME/games/xc.hdf" || return 1
 	$MKFD "$X68_HOME/games/xc.xdf" --base "$HUMAN" --sys --base-file '\SYS\FLOAT2.X' \
 		--text '\CONFIG.SYS=FILES     = 30\nBUFFERS   = 20 1024\nLASTDRIVE = Z:\nDEVICE    = \SYS\FLOAT2.X\n' \
 		--text "\\AUTOEXEC.BAT=ECHO OFF\\nPATH A:\\;C:\\XC\\BIN;C:\\XC\\CC;C:\\XC\\BASIC2\\n$XCENV"'C:\nCD \WORK\nPROMPT $P$G\nECHO C Compiler PRO-68K ver2.1（XC）\nECHO 例: CC HELLO.C で HELLO.X を作り、HELLO で実行します\nECHO 終了するときは POWEROFF と入力します\n' \
@@ -194,14 +198,16 @@ get_sxkit() { # Workroom SX-68K（SX-WINDOW 開発キット）。XC と SX-WINDO
 	a=$(fetchsum $SHARP/workroom_sx68k/SXWORK3I.LZH 6e873bea2379407068b4b4f0d3ecf5ccb8ae9b7280e8320f84bb63bc88a39430) || return 1; w3=$(unpack "$a") || return 1
 	wi1=$(firstimg "$w1"); [ -n "$sx1" ] && [ -n "$sx2" ] && [ -n "$wi1" ] || return 1
 	# 開発キットの INCLUDE・LIB は XC の INCLUDE・LIB に合わせ、開発ツール・サンプルは C:\SXKIT に置く（開発キットの INST.BAT の HD への組み込みと同じ置き方）
-	mkhdd_xc "$X68_HOME/games/sxkit.hdf" --image "\\XC\\INCLUDE=$wi1::\\INCLUDE" --image "\\XC\\LIB=$wi1::\\LIB" \
+	keephdd "$X68_HOME/games/sxkit.hdf" || mkhdd_xc "$X68_HOME/games/sxkit.hdf" --image "\\XC\\INCLUDE=$wi1::\\INCLUDE" --image "\\XC\\LIB=$wi1::\\LIB" \
 		--image "\\SXKIT=$wi1" --image "\\SXKIT=$(firstimg "$w2")" --image "\\SXKIT=$(firstimg "$w3")" || return 1
 	# 起動用 FD は SX-WINDOW のシステムディスクを元にし、SX-WINDOW を自動では起動せず Human68k のプロンプトで止める
-	# （開発キットの AUTOEXEC.BAT と同じく、SX で SX-WINDOW、SDB で SX デバッガを起動する）
+	# （開発キットの AUTOEXEC.BAT と同じく、SX で SX-WINDOW、SDB で SX デバッガを起動する）。
+	# SDB.X は SX-WINDOW を sxwdb の名前で起動するので、開発キットの INST.BAT と同じく SXWIN.X を SXWDB.X として置く
+	sxwdb="$X68_HOME/dl/sxkit_sxwdb.x"; $MKFD --get "$sx1" '\SHELL\SXWIN.X' "$sxwdb" || return 1
 	$MKFD "$X68_HOME/games/sxkit.xdf" --base "$sx1" --sys --image "\\=$sx1" \
 		--replace-text '\CONFIG.SYS=FILES     = 64\nBUFFERS   = 20 1024\nVERIFY    = OFF\nBREAK     = OFF\nLASTDRIVE = Z:\nUSKCG     = \SHELL\USKCG.SYS\nDEVICE    = \SYS\RSDRV.SYS\nDEVICE    = \SYS\FDDEVICE.X\nDEVICE    = \SYS\FLOAT2.X\nDEVICE    = \SYS\ASK68K.SYS /DB:\X68K.DIC /E\ASK\ENV1.ASK\nDEVICE    = \SYS\FSX.X\n' \
 		--text "\\AUTOEXEC.BAT=ECHO OFF\\nPATH A:\\;A:\\SHELL;A:\\SYS;C:\\SXKIT\\開発ツール;C:\\SXKIT\\ETC;C:\\XC\\BIN;C:\\XC\\CC\\n${XCENV}SET MAKEFILES=C:\\SXKIT\\開発ツール\\MAKEDEF.XC\\n"'C:\nCD \SXKIT\nPROMPT $P$G\nECHO Workroom SX-68K（SX-WINDOW 開発キット）\nECHO SX と入力すると SX-WINDOW、SDB と入力すると SX デバッガが起動します\nECHO 終了するときは POWEROFF と入力します\n' \
-		--text '\SX.BAT=BREAK OFF\nFSX.X > NUL\nSXWIN.X\n' --text '\SDB.BAT=FSX.X > NUL\nSDB.X\n' \
+		--text '\SX.BAT=BREAK OFF\nFSX.X > NUL\nSXWIN.X\n' --text '\SDB.BAT=FSX.X > NUL\nSDB.X\n' --add "\\SHELL\\SXWDB.X=$sxwdb" \
 		--add "\\POWEROFF.R=$POWEROFF" >/dev/null || return 1
 	cp "$sx2" "$X68_HOME/games/sxkit_b.xdf"   # ドライブ 1 には SX-WINDOW のアプリケーションディスク 1
 	printf '%s\n%s\n' "$X68_HOME/games/sxkit.xdf" "$X68_HOME/games/sxkit_b.xdf" > "$X68_HOME/games/sxkit.m3u"
