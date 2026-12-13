@@ -2,6 +2,12 @@
  *  BG.C - BG and sprites
  *  TODO: Check transparent color processing (especially with Text)
  */
+/*
+ * This file was modified for px68k-pomera by yasoteien (2026-12).
+ * Replaces the scan of all 128 sprites on every line with per-line sprite tables
+ * updated on sprite register writes (same output).
+ * See the section on modifications to the core in pomera/MANUAL.md for details.
+ */
 
 #include <string.h>
 

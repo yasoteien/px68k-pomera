@@ -1,6 +1,12 @@
 /*
  *  GVRAM.C - Graphic VRAM
  */
+/*
+ * This file was modified for px68k-pomera by yasoteien (2026-12).
+ * Adds a NEON version of Grp_DrawLine8 (same output as the C version) and fixes the
+ * wrap-around at 512 dots in the graphic line drawing.
+ * See the section on modifications to the core in pomera/MANUAL.md for details.
+ */
 
 #include	"common.h"
 #include	"windraw.h"

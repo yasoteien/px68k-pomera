@@ -1,4 +1,10 @@
 /*	$Id: mem_wrap.c,v 1.2 2003/12/05 18:07:19 nonaka Exp $	*/
+/*
+ * This file was modified for px68k-pomera by yasoteien (2026-12).
+ * Makes the WebX68k memory hooks optional (PX68K_NO_WEBX68K_HOOKS) and adds a 16-bit
+ * fast path for word access to main RAM.
+ * See the section on modifications to the core in pomera/MANUAL.md for details.
+ */
 
 #include "common.h"
 #include <string.h>

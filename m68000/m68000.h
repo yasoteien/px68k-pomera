@@ -5,6 +5,11 @@
 	M68000 CPU���󥿥ե������ؿ�
 
 ******************************************************************************/
+/*
+ * This file was modified for px68k-pomera by yasoteien (2026-12).
+ * Includes cyclone/Cyclone.h and declares m68k_lockstep_execute() for the M68K_LOCKSTEP build.
+ * See the section on modifications to the core in pomera/MANUAL.md for details.
+ */
 
 #ifndef M68000_H
 #define M68000_H

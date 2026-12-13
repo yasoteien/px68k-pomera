@@ -12,6 +12,11 @@
  *
  * 生成のしかたは README.md。
  */
+/*
+ * This file was modified for px68k-pomera by yasoteien (2026-12).
+ * Modified copy of Cyclone's config.h; the changed values are listed above.
+ * See the section on modifications to the core in pomera/MANUAL.md for details.
+ */
 
 
 /**

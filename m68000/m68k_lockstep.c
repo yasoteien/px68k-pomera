@@ -23,6 +23,7 @@
  * retro_m68k_ls_count() は、ここまでに実行した命令の数を返す（計測用の中継コアが、フレームと命令番号の対応を取るのに使う）。
  *
  * Copyright (C) 2026 yasoteien. GPL-2.0（リポジトリの COPYING）。
+ * SPDX-License-Identifier: GPL-2.0-only
  */
 
 #ifdef M68K_LOCKSTEP

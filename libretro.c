@@ -1,3 +1,11 @@
+/*
+ * This file was modified for px68k-pomera by yasoteien (2026-12).
+ * Adds the core option px68k_pomera_hdd0, the power-off notification
+ * (RETRO_ENVIRONMENT_SHUTDOWN), px68k_vline_frac(), a 32-bit division path for the
+ * scanline boundary calculation, a log hook for fmg_wrap.cpp and the M68K_LOCKSTEP hook.
+ * See the section on modifications to the core in pomera/MANUAL.md for details.
+ */
+
 #include <stdio.h>
 #include <stdint.h>
 #include <stdlib.h>

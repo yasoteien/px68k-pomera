@@ -10,6 +10,7 @@
 # 各作品の利用条件はその説明書に従うこと（このスクリプトは配布元からダウンロードするだけで、作品は同梱しない）。
 #
 # Copyright (C) 2026 yasoteien. GPL-2.0（リポジトリの COPYING）。
+# SPDX-License-Identifier: GPL-2.0-only
 set -eu
 
 X68_HOME=${X68_HOME:-$HOME/x68k}

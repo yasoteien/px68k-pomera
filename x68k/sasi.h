@@ -1,3 +1,9 @@
+/*
+ * This file was modified for px68k-pomera by yasoteien (2026-12).
+ * Declares SASI_CloseImages().
+ * See the section on modifications to the core in pomera/MANUAL.md for details.
+ */
+
 #ifndef _WINX68K_SASI_H
 #define _WINX68K_SASI_H
 

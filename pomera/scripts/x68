@@ -13,6 +13,7 @@
 #   x68 --reset-display: 液晶のリフレッシュレートを標準（59.993Hz）に戻して終了する（drmhz reset と同等）
 #
 # Copyright (C) 2026 yasoteien. GPL-2.0（リポジトリの COPYING）。
+# SPDX-License-Identifier: GPL-2.0-only
 set -eu
 if [ "${1:-}" = --reset-display ]; then
 	# エミュレータの異常終了や kill -9 による強制終了で、液晶のリフレッシュレートが戻らない時に使う

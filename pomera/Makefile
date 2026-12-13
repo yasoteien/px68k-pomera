@@ -6,6 +6,7 @@
 #   68000 コアは Cyclone（ARM アセンブラ）。C68K にする時: make CYCLONE=0 ／ CYCLONE=0 ./mkdeb.sh <バージョン>
 #
 # Copyright (C) 2026 yasoteien. GPL-2.0（リポジトリの COPYING）。
+# SPDX-License-Identifier: GPL-2.0-only
 
 CROSS ?=
 SYSROOT_LIB ?=

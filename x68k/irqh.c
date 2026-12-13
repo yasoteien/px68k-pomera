@@ -1,6 +1,12 @@
 /*
  *  IRQH.C - IRQ Handler
  */
+/*
+ * This file was modified for px68k-pomera by yasoteien (2026-12).
+ * Sets the interrupt level through m68000_set_irq_line() instead of writing the Cyclone
+ * structure directly.
+ * See the section on modifications to the core in pomera/MANUAL.md for details.
+ */
 
 #include "common.h"
 #include "../m68000/m68000.h"

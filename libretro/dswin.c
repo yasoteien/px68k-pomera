@@ -22,6 +22,11 @@
  * (INCLUDING NEGLIGENCE OR OTHERWISE) ARISING IN ANY WAY OUT OF THE USE OF
  * THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
  */
+/*
+ * This file was modified for px68k-pomera by yasoteien (2026-12).
+ * Calls OPM_Settle() before taking audio data out of the PCM buffer.
+ * See the section on modifications to the core in pomera/MANUAL.md for details.
+ */
 
 #include        <stdint.h>
 #include	"common.h"

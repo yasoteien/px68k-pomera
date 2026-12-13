@@ -1,6 +1,12 @@
 /*
  *  RTC.C - RTC (Real Time Clock / RICOH RP5C15)
  */
+/*
+ * This file was modified for px68k-pomera by yasoteien (2026-12).
+ * Reads the host time once per 1/16 s of guest time and converts it only when the
+ * second changes.
+ * See the section on modifications to the core in pomera/MANUAL.md for details.
+ */
 
 #include "common.h"
 #include "mfp.h"

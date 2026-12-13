@@ -13,6 +13,7 @@
  *  - 命令フェッチ先の割り当て（64KB ごと）と、PC の上位 8 ビットを無視する扱い
  *
  * Copyright (C) 2026 yasoteien. GPL-2.0（リポジトリの COPYING）。
+ * SPDX-License-Identifier: GPL-2.0-only
  */
 
 #include "m68000.h"

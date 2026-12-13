@@ -1,3 +1,9 @@
+/*
+ * This file was modified for px68k-pomera by yasoteien (2026-12).
+ * Declares OPM_Settle().
+ * See the section on modifications to the core in pomera/MANUAL.md for details.
+ */
+
 #ifndef _WIN68_OPM_FMGEN_H
 #define _WIN68_OPM_FMGEN_H
 

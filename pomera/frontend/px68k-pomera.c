@@ -11,6 +11,7 @@
  * 設計理由と実測値は、リポジトリの pomera/MANUAL.md を参照。
  *
  * Copyright (C) 2026 yasoteien
+ * SPDX-License-Identifier: GPL-2.0-only
  * This program is free software; you can redistribute it and/or modify it under the terms of the
  * GNU General Public License version 2 as published by the Free Software Foundation.
  */

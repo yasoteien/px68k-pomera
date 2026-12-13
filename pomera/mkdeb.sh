@@ -7,6 +7,7 @@
 # make install の結果をそのまま .deb にまとめる。できた .deb はこのディレクトリに置く。
 #
 # Copyright (C) 2026 yasoteien. GPL-2.0（リポジトリの COPYING）。
+# SPDX-License-Identifier: GPL-2.0-only
 set -eu
 ver=${1:?使い方: ./mkdeb.sh <バージョン>}
 cd "$(dirname "$0")"

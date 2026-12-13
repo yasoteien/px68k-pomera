@@ -1,6 +1,12 @@
 /*
  *  ADPCM.C - ADPCM (OKI MSM6258V)
  */
+/*
+ * This file was modified for px68k-pomera by yasoteien (2026-12).
+ * Applies a first-order high-pass filter to remove DC from the ADPCM output,
+ * and returns the output to 0 after playback stops.
+ * See the section on modifications to the core in pomera/MANUAL.md for details.
+ */
 
 #include <math.h>
 

@@ -22,6 +22,11 @@
  * (INCLUDING NEGLIGENCE OR OTHERWISE) ARISING IN ANY WAY OUT OF THE USE OF
  * THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
  */
+/*
+ * This file was modified for px68k-pomera by yasoteien (2026-12).
+ * With PX68K_POMERA, the MIDI delay defaults to 0 (the front end sends MIDI in guest time).
+ * See the section on modifications to the core in pomera/MANUAL.md for details.
+ */
 
 /* -------------------------------------------------------------------------- *
  *  PROP.C - 各種設定用プロパティシートと設定値管理                           *

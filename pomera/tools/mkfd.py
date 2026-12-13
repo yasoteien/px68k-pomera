@@ -22,6 +22,7 @@
 # ファイル名は Human68k 形式（基本名 18 文字・拡張子 3 文字まで）。
 #
 # Copyright (C) 2026 yasoteien. GPL-2.0（リポジトリの COPYING）。
+# SPDX-License-Identifier: GPL-2.0-only
 import os
 import struct
 import sys

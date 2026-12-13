@@ -1,6 +1,8 @@
 /* WebX68k（emscripten）以外でのビルド時に使う、WebX68k の core-shim.c（JS 側）が定義する関数のスタブ。
  * 戻り値は WebX68k 側 core-shim.c の既定値（JS 側で何も設定していない時の値）に合わせる。
  * SCSI・HostFS・デバッグ用フックは WebX68k の機能なので、ここでは使えない（FD と SASI は使える）。 */
+/* Copyright (C) 2026 yasoteien
+ * SPDX-License-Identifier: GPL-2.0-only */
 void webx68k_boot_pc_trace_watch_refresh(void) {}
 void webx68k_code_entry_watch_refresh(void) {}
 void webx68k_drv_hook_refresh(void) {}

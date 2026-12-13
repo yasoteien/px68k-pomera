@@ -3,6 +3,7 @@
 *   Human68k の .R 形式（そのまま実行される機械語）。32 バイト
 *
 * Copyright (C) 2026 yasoteien. GPL-2.0（リポジトリの COPYING）。
+* SPDX-License-Identifier: GPL-2.0-only
 	clr.l	-(sp)			* 42A7
 	dc.w	$FF20			* DOS _SUPER（スーパーバイザモードへ）
 	addq.l	#4,sp			* 588F

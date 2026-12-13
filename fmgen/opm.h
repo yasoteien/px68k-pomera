@@ -2,6 +2,10 @@
 //	OPM-like Sound Generator
 //	Copyright (C) cisc 1998, 2003.
 // ---------------------------------------------------------------------------
+//	This file was modified for px68k-pomera by yasoteien (2026-12).
+//	Declares OPM::MixRaw() and OPM::CSMKey().
+//	See the section on modifications to the core in pomera/MANUAL.md for details.
+// ---------------------------------------------------------------------------
 
 #ifndef FM_OPM_H
 #define FM_OPM_H

@@ -2,6 +2,11 @@
 //	OPM interface
 //	Copyright (C) cisc 1998, 2003.
 // ---------------------------------------------------------------------------
+//	This file was modified for px68k-pomera by yasoteien (2026-12).
+//	Adds OPM::MixRaw() (same calculation as Mix, returns the samples without adding them
+//	to the output) and OPM::CSMKey() (runs the timer A CSM key-on from outside).
+//	See the section on modifications to the core in pomera/MANUAL.md for details.
+// ---------------------------------------------------------------------------
 
 #include <math.h>
 #include "misc.h"

@@ -1,6 +1,9 @@
 # px68k-pomera（フロントエンド）と drmhz（液晶リフレッシュレート調整ツール）
 #   Pomera 上で: make
 #   クロスコンパイルする時: make CC=arm-linux-gnueabihf-gcc SYSROOT_LIB=/usr/lib/arm-linux-gnueabihf
+#
+# Copyright (C) 2026 yasoteien
+# SPDX-License-Identifier: GPL-2.0-only
 CC ?= cc
 ARCHFLAGS ?= -march=armv7ve -mtune=cortex-a7 -mfpu=neon-vfpv4 -mfloat-abi=hard
 CFLAGS ?= -O2 -Wall -Wno-unused-variable -Wno-misleading-indentation -Wno-format-truncation

@@ -1,3 +1,9 @@
+/*
+ * This file was modified for px68k-pomera by yasoteien (2026-12).
+ * Fixes the C and X flags of NEGX.L (they became 0 whenever X was set).
+ * See the section on modifications to the core in pomera/MANUAL.md for details.
+ */
+
 case 0x4001:
 case 0x4002:
 case 0x4003:

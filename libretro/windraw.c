@@ -22,6 +22,12 @@
  * (INCLUDING NEGLIGENCE OR OTHERWISE) ARISING IN ANY WAY OUT OF THE USE OF
  * THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
  */
+/*
+ * This file was modified for px68k-pomera by yasoteien (2026-12).
+ * Adds px68k_take_drawn_lines() for the front end and NEON-friendly overlay loops
+ * (same output as the original C loops).
+ * See the section on modifications to the core in pomera/MANUAL.md for details.
+ */
 
 #include "common.h"
 

@@ -1,6 +1,11 @@
 /*
  *  SYSPORT.C - X68k System Port
  */
+/*
+ * This file was modified for px68k-pomera by yasoteien (2026-12).
+ * Emulates the software power-off sequence ($00, $0F, $0F written to $E8E00F).
+ * See the section on modifications to the core in pomera/MANUAL.md for details.
+ */
 
 #include "common.h"
 #include "prop.h"

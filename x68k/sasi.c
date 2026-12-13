@@ -1,6 +1,12 @@
 /*
  *  SASI.C - Shugart Associates System Interface (SASI HDD)
  */
+/*
+ * This file was modified for px68k-pomera by yasoteien (2026-12).
+ * With PX68K_POMERA, keeps the HDD image open instead of opening it for every sector,
+ * and adds SASI_CloseImages().
+ * See the section on modifications to the core in pomera/MANUAL.md for details.
+ */
 
 #include "common.h"
 #include "../libretro/dosio.h"

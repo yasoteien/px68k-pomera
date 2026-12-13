@@ -1,3 +1,8 @@
+// This file was modified for px68k-pomera by yasoteien (2026-12).
+// With PX68K_POMERA, OPM synthesis runs on a separate thread (CPU1) and is added to the
+// PCM buffer by OPM_Settle(); X68FMTHREAD=0 keeps synthesis on the core thread.
+// See the section on modifications to the core in pomera/MANUAL.md for details.
+
 extern "C" {
 
 #include "common.h"

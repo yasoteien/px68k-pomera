@@ -2,6 +2,11 @@
  *  TVRAM.C - Text VRAM
  *  TODO: Transparent color processing and more
  */
+/*
+ * This file was modified for px68k-pomera by yasoteien (2026-12).
+ * Adds a NEON version of Text_DrawLine (same output as the C version).
+ * See the section on modifications to the core in pomera/MANUAL.md for details.
+ */
 
 #include	"common.h"
 #include	"winx68k.h"

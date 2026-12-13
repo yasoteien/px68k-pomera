@@ -1,3 +1,9 @@
+# This file was modified for px68k-pomera by yasoteien (2026-12).
+# Builds Cyclone from m68000/cyclone/Cyclone.s with m68000/m68000_cyclone.c, force-includes
+# m68000/c68k_compat.h for the C68K and Cyclone builds, adds the M68K_LOCKSTEP verification
+# build, and adds the WebX68k stubs (libretro/webx68k_native.c) for non-emscripten builds.
+# See the section on modifications to the core in pomera/MANUAL.md for details.
+
 LIBRETRO_COMM_DIR := $(CORE_DIR)/libretro-common
 
 SOURCES_S 		:=
