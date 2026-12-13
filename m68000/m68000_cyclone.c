@@ -1,7 +1,7 @@
 /*
  * m68000_cyclone.c: Cyclone（ARM アセンブラで書かれた 68000 コア）を px68k につなぐ。
  *
- * Makefile.common で CYCLONE=1 を指定した時だけ、m68000.c の代わりに組み込む（32 ビットの ARM 専用）。
+ * CYCLONE=1 の時だけ、m68000.c の代わりに組み込む（32 ビットの ARM 専用。platform=pomera では既定）。
  * Cyclone 本体は m68000/cyclone/ にある（GPL-2.0 を選んで使う。m68000/cyclone/README.md）。
  *
  * C68K と同じ動きにそろえた所:

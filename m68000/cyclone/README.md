@@ -38,7 +38,7 @@ make clean      # 生成器とオブジェクトを消す（Cyclone.s も消え�
 
 ## 組み込み
 
-- `CYCLONE=1` を指定すると、68000 コアが C68K から Cyclone に替わります（32 ビットの ARM 専用）。
+- `CYCLONE=1` を指定すると、68000 コアが C68K から Cyclone に替わります（32 ビットの ARM 専用。この設定の生成物は ARMv6T2 以降の命令を使います）。
   Pomera 用（`platform=pomera`）は Cyclone が既定で、ほかの platform の既定は C68K のままです。
   Pomera 用を C68K でビルドする時は、`pomera/` で `make CYCLONE=0`、.deb は `CYCLONE=0 ./mkdeb.sh <バージョン>`。
 - px68k とのつなぎは `m68000/m68000_cyclone.c` です。
