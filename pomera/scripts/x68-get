@@ -67,7 +67,24 @@ launcher() { # launcher <名前>: 名前だけで起動できるスクリプト�
 }
 firstimg() { find "$1" -type f \( -iname '*.xdf' -o -iname '*.2hd' -o -iname '*.dim' \) | sort | head -1; }
 
-get_ch68() { a=$(fetch $RETRO/games/shooting/ch68/CH68_101.LZH) || return 1; w=$(unpack "$a") && [ -n "$w" ] || return 1; cp "$(firstimg "$w")" "$X68_HOME/games/ch68.xdf"; keepdocs ch68 "$w"; finish ch68 "$X68_HOME/games/ch68.xdf"; }
+get_ch68() {
+	# リプレイ（ETC_DAT\DEMO.REP、全 2 周で約 70KB）は FD に入らないので、ゲームを SASI の HDD（C:）に置き、FD から Human68k を起動して動かす。
+	# 起動用 FD は配布の FD の HUMAN.SYS・CONFIG.SYS・SYS をそのまま使い、AUTOEXEC.BAT で C: のゲームを起動する
+	g="$X68_HOME/games"
+	a=$(fetch $RETRO/games/shooting/ch68/CH68_101.LZH) || return 1; w=$(unpack "$a") && [ -n "$w" ] || return 1; src=$(firstimg "$w")
+	[ -n "$src" ] || return 1
+	if [ ! -s "$g/ch68.hdf" ] && [ -s "$g/ch68.xdf" ] && $MKFD --list "$g/ch68.xdf" '\超連射68K' >/dev/null 2>&1; then
+		# 以前の x68-get が作った FD 版（ゲームが FD にある）: その FD からハイスコアと設定ごと HDD へ移し、FD は ch68.xdf.old として残す
+		mv "$g/ch68.xdf" "$g/ch68.xdf.old"; src="$g/ch68.xdf.old"
+	fi
+	keephdd "$g/ch68.hdf" || $MKFD --hdd "$g/ch68.hdf" --image "\\超連射68K=$src::\\超連射68K" --image "\\DOC=$src::\\DOC" >/dev/null || return 1
+	[ "$src" = "$g/ch68.xdf.old" ] && echo "ch68: FD イメージ内のゲーム本体をハイスコア・設定を含めて HDD イメージ ch68.hdf に移しました。元の FD イメージは ch68.xdf.old として残しています。" >&2
+	$MKFD "$g/ch68.xdf.tmp" --base "$src" --sys --base-file '\CONFIG.SYS' --image "\\SYS=$src::\\SYS" \
+		--text '\AUTOEXEC.BAT=ECHO OFF\nC:\nCD \超連射68K\nMCDRV -B256\nSZ2.X\nMCDRV -R\n' >/dev/null || { rm -f "$g/ch68.xdf.tmp"; return 1; }
+	mv "$g/ch68.xdf.tmp" "$g/ch68.xdf"
+	keepdocs ch68 "$w"
+	finish ch68 "$g/ch68.xdf"
+}
 get_otoko() { a=$(fetch $RETRO/games/shooting/otoko/OTOK100I.LZH) || return 1; w=$(unpack "$a") && [ -n "$w" ] || return 1; cp "$(firstimg "$w")" "$X68_HOME/games/otoko.xdf"; keepdocs otoko "$w"; finish otoko "$X68_HOME/games/otoko.xdf"; }
 get_sion2() {
 	a=$(fetch $RETRO/games/shooting/sion2/OH10_4.LZH) || return 1; w=$(unpack "$a") && [ -n "$w" ] || return 1; cp "$(firstimg "$w")" "$X68_HOME/games/sion2_a.xdf"
@@ -252,7 +269,7 @@ case "${1:-}" in
 	""|-h|--help) sed -n '2,12p' "$0" | sed 's/^# \{0,1\}//'; exit 0;;
 	list)
 		cat <<'EOF'
-ch68       超連射 68K（縦スクロールシューティング）
+ch68       超連射 68K（縦スクロールシューティング。リプレイを保存するため、ゲーム本体を HDD イメージ ch68.hdf に置く）
 otoko      男弾（縦スクロールシューティング、FD 版）
 otoko_g7   男弾（新版、ZMUSIC で音楽あり）
 sion2      SION II（3D シューティング、2 枚組）
