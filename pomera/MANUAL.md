@@ -449,11 +449,28 @@ MIDIFlex4 のように複数のポートがある機器は、ポートごとに�
 | MIDI の音が途中で止まった | MIDIFlex4 は Pomera の USB で固まることがあります（カーネルログに `urb status -115`）。USB を挿し直すと戻ります。固まっている間はエミュレータを終了できない場合がありますが、挿し直すと終了します |
 | キーボードが効かない | `keyboard: keyd virtual keyboard not found` が出ていないか。keyd が動いているか（`systemctl status keyd`）、`input` グループに入っているかを確認します |
 | 遅い・音が遅れる | `rt prio ... not allowed` が出ていないか。出ていれば、リアルタイム優先度が使えていません。`audio` グループと rtprio 50 の権限を確認します（`ulimit -r` が 50 以上）。裏で大きなファイルの転送などをしていないかも確認します。クロックを上げすぎていないか（目安は上の表） |
-| 音がぶつぶつ途切れる（ゲーム中など） | CPU 周波数ガバナー（governor）が `ondemand` になっていないかを `cat /sys/devices/system/cpu/cpu0/cpufreq/scaling_governor` で確認します。`ondemand` のままだと、動作中に Pomera の CPU 周波数が 216〜696MHz 程度に下がり、エミュレーションが間に合わずに音が途切れます。`echo schedutil \| sudo tee /sys/devices/system/cpu/cpu*/cpufreq/scaling_governor` で `schedutil` に切り替えると解消します（再起動すると元に戻ります）。SD イメージ（pomera-dm250-image）の 2026.12.13 以降は、既定で `schedutil` になっています |
+| 音がぶつぶつ途切れる（ゲーム中など） | CPU 周波数ガバナーが `ondemand` になっていないかを `cat /sys/devices/system/cpu/cpufreq/policy0/scaling_governor` で確認します。`ondemand` のままだと、動作中に Pomera の CPU 周波数が 216〜696MHz 程度に下がり、エミュレーションが間に合わずに音が途切れます。SD イメージ（pomera-dm250-image）の 2026.12.13 版より前では既定が `ondemand` のため、下の「CPU 周波数ガバナーを schedutil にする」の手順で切り替えます。2026.12.13 版以降は、既定で `schedutil` になっています。 |
 | 画面がちらつく | `sync-display: not kmsdrm` が出ていないか。X の上や SSH 越しではなく、Pomera のテキストコンソールから起動します。`sync-display: ... のモードを生成できません` が出る場合は、そのリフレッシュレートの表示モードを生成できていません |
 | 画面が出ない・描画が遅い | 起動時の `video=... GL_RENDERER=...` の行が Mali400 になっているか。ソフトウェアレンダリング（llvmpipe など）になっている場合は、`video`・`render` グループに入っているかを確認します |
 | 液晶のリフレッシュレートが戻らない（表示が乱れたままになる） | `x68 --reset-display`（`drmhz reset` と同等）を実行して、標準のリフレッシュレート（59.993Hz）に戻してください。現在のリフレッシュレートは `drmhz info` で確認できます |
 | ソフトを終了してもエミュレータが終了しない | 自分で作った FD は `mkfd.py --add-poweroff` を実行していないと終わりません。ESC を 2 秒押し続けて終えます |
+
+### CPU 周波数ガバナーを schedutil にする
+
+SD イメージの 2026.12.13 版より前では、既定の CPU 周波数ガバナーが `ondemand` のため、ゲーム中に音が途切れることがあります。次のコマンドで `schedutil` に切り替えてください。
+
+```bash
+echo 'w /sys/devices/system/cpu/cpufreq/policy0/scaling_governor - - - - schedutil' | sudo tee /etc/tmpfiles.d/pomera-cpufreq.conf
+sudo systemd-tmpfiles --create /etc/tmpfiles.d/pomera-cpufreq.conf
+```
+
+すぐに切り替わり、再起動後も維持されます。元に戻す場合は、`/etc/tmpfiles.d/pomera-cpufreq.conf` の `schedutil` を `ondemand` に書き換えてから再起動してください（パッケージが同じ名前の設定ファイルを `/usr/lib/tmpfiles.d/` に置く場合があり、削除するとそちらが有効になるため、削除せずに書き換えます）。
+
+設定ファイルを作らずに一時的に試す場合は、次のコマンドを実行してください（再起動すると元に戻ります）。
+
+```bash
+echo schedutil | sudo tee /sys/devices/system/cpu/cpufreq/policy0/scaling_governor
+```
 
 ## 既知の制限
 
