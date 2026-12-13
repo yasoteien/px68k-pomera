@@ -3,6 +3,7 @@
 #   Pomera 上で:  make && sudo make install
 #   クロスコンパイル: make CROSS=arm-linux-gnueabihf- SYSROOT_LIB=/usr/lib/arm-linux-gnueabihf
 #   インストール先を変える: make install PREFIX=/usr/local DESTDIR=...
+#   68000 コアを Cyclone にする（既定は C68K）: make CYCLONE=1 ／ CYCLONE=1 ./mkdeb.sh <バージョン>
 #
 # Copyright (C) 2026 yasoteien. GPL-2.0（リポジトリの COPYING）。
 
@@ -11,6 +12,7 @@ SYSROOT_LIB ?=
 PREFIX ?= /usr
 DESTDIR ?=
 JOBS ?= 4
+CYCLONE ?= 0
 
 LIBDIR := $(PREFIX)/lib/px68k-pomera
 BINDIR := $(PREFIX)/bin
@@ -20,7 +22,7 @@ TOP := ..
 all: core frontend
 
 core:
-	$(MAKE) -C $(TOP) -f Makefile.libretro platform=pomera CC=$(CROSS)gcc CXX=$(CROSS)g++ -j$(JOBS)
+	$(MAKE) -C $(TOP) -f Makefile.libretro platform=pomera CYCLONE=$(CYCLONE) CC=$(CROSS)gcc CXX=$(CROSS)g++ -j$(JOBS)
 
 frontend:
 	$(MAKE) -C frontend CC=$(CROSS)gcc SYSROOT_LIB=$(SYSROOT_LIB)

@@ -13,7 +13,8 @@
 #include "common.h"
 
 #if defined (HAVE_CYCLONE)
-#include "cyclone.h"
+#include "cyclone/Cyclone.h"
+extern struct Cyclone m68k;
 #elif defined (HAVE_C68K)
 #include "c68k/c68k.h"
 #elif defined (HAVE_MUSASHI)
@@ -46,6 +47,11 @@ void m68000_set_irq_line(int irqline, int state);
 uint32_t  m68000_get_reg(int regnum);
 void m68000_set_reg(int regnum, uint32_t val);
 int m68000_StateAction(StateMem *sm, int load, int data_only);
+
+#ifdef M68K_LOCKSTEP
+/* 検証用（m68k_lockstep.c）。M68K_LOCKSTEP=1 で組んだ時だけ使う */
+int m68k_lockstep_execute(int cycles);
+#endif
 
 #ifdef SAVE_STATE
 STATE_SAVE( m68000 );

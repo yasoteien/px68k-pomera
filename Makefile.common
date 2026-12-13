@@ -13,10 +13,16 @@ INCFLAGS 		+= -I$(CORE_DIR)/x68k \
 SOURCES_C 		+= \
 				$(CORE_DIR)/m68000/m68000.c
 
+# CYCLONE=1: 68000 コアを Cyclone（ARM アセンブラ、32 ビットの ARM 専用）にする。既定は C68K。
+# Cyclone は GPL-2.0 を選んで使う（m68000/cyclone/README.md）
 ifeq ($(CYCLONE),1)
 FLAGS 			+= -DHAVE_CYCLONE
+# x68k/ にある Musashi 専用呼び出し（m68k_get_reg など）を m68000_get_reg へ変換する
+CFLAGS 			+= -include $(CORE_DIR)/m68000/c68k_compat.h
+SOURCES_C 		:= $(filter-out $(CORE_DIR)/m68000/m68000.c,$(SOURCES_C)) \
+				$(CORE_DIR)/m68000/m68000_cyclone.c
 SOURCES_S 		+= \
-				$(CORE_DIR)/m68000/cyclone.s
+				$(CORE_DIR)/m68000/cyclone/Cyclone.s
 else
 ifeq ($(C68K),1)
 FLAGS 			+= -DHAVE_C68K -DC68K_NO_JUMP_TABLE
@@ -32,6 +38,12 @@ SOURCES_C 		+= \
 				$(CORE_DIR)/m68000/musashi/m68kops.c \
 				$(CORE_DIR)/m68000/musashi/softfloat/softfloat.c
 endif
+endif
+
+# M68K_LOCKSTEP=1: 68000 コアの検証用（m68000/m68k_lockstep.c）。C68K と Cyclone の動きを比べる時だけ使う
+ifeq ($(M68K_LOCKSTEP),1)
+FLAGS 			+= -DM68K_LOCKSTEP
+SOURCES_C 		+= $(CORE_DIR)/m68000/m68k_lockstep.c
 endif
 
 # WebX68k（emscripten）以外では、WebX68k の JS 側が持つ関数のスタブを入れる

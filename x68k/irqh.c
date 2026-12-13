@@ -7,7 +7,6 @@
 #include "irqh.h"
 
 #if defined (HAVE_CYCLONE)
-extern struct Cyclone m68k;
 typedef int32_t  FASTCALL C68K_INT_CALLBACK(int32_t level);
 #elif defined (HAVE_MUSASHI)
 typedef int32_t  FASTCALL C68K_INT_CALLBACK(int32_t level);
@@ -48,7 +47,7 @@ void IRQH_IRQCallBack(uint8_t irq)
 	int i;
 
 #if defined (HAVE_CYCLONE)
-	m68k.irq =0;
+	m68000_set_irq_line(0, 0);
 #elif defined (HAVE_C68K)
 	C68k_Set_IRQ(&C68K, 0);
 #elif defined (HAVE_MUSASHI)
@@ -60,7 +59,7 @@ void IRQH_IRQCallBack(uint8_t irq)
 		if (IRQH_IRQ[i])
 		{
 #if defined (HAVE_CYCLONE)
-			m68k.irq = i;
+			m68000_set_irq_line(i, 0);
 #elif defined (HAVE_C68K)
 			C68k_Set_IRQ(&C68K, i);
 #elif defined (HAVE_MUSASHI)
@@ -84,8 +83,7 @@ void IRQH_Int(uint8_t irq, void* handler)
 		if (IRQH_IRQ[i])
 		{
 #if defined (HAVE_CYCLONE)
-
-			m68k.irq = i;
+			m68000_set_irq_line(i, 0);
 #elif defined (HAVE_C68K)
 			C68k_Set_IRQ(&C68K, i);
 #elif defined (HAVE_MUSASHI)
@@ -112,7 +110,7 @@ int32_t my_irqh_callback(int32_t level)
       if (IRQH_IRQ[i])
       {
 #if defined (HAVE_CYCLONE)
-         m68k.irq = i;
+         m68000_set_irq_line(i, 0);
 #elif defined (HAVE_C68K)
          C68k_Set_IRQ(&C68K, i);
 #elif defined (HAVE_MUSASHI)

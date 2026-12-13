@@ -1,9 +1,9 @@
-/* C68K ビルド用の互換定義（Musashi 専用の呼び出しを m68000_get_reg/set_reg へ変換する）。
- * Makefile.common が C68K=1 の時に -include する。
+/* C68K・Cyclone ビルド用の互換定義（Musashi 専用の呼び出しを m68000_get_reg/set_reg へ変換する）。
+ * Makefile.common が C68K=1 または CYCLONE=1 の時に -include する。
  * px68k-libretro（uraraworks 版）は Musashi 前提の呼び出しを x68k/ と libretro.c に持つため。 */
 #ifndef C68K_COMPAT_H
 #define C68K_COMPAT_H
-#if defined(HAVE_C68K) && !defined(__cplusplus)
+#if (defined(HAVE_C68K) || defined(HAVE_CYCLONE)) && !defined(__cplusplus)
 #include <stdint.h>
 uint32_t m68000_get_reg(int regnum);
 void m68000_set_reg(int regnum, uint32_t val);
