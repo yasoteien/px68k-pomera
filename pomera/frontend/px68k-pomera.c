@@ -295,7 +295,15 @@ static void *audio_thread(void *p)
    int16_t buf[(PER * 2) * 2];
    while (!audio_quit && ring_w - ring_r < START) usleep(1000);
    double last_rep = now_ms(); long dropped = 0, inserted = 0, prev_starve = 0;
+   /* 出力先が null の時は書き込みがすぐ返るので、書いた量に合わせて時計で待つ（待たないと、このスレッドが CPU1 を使い切る） */
+   const int pace_null = snd_pcm_type(pcm) == SND_PCM_TYPE_NULL;
+   const double null_t0 = now_ms(); unsigned long null_frames = 0;
    while (!audio_quit && !core_done) { /* エミュレータ停止後のアンダーランは数えない */
+      if (pace_null) {
+         double due = null_t0 + null_frames * 1000.0 / audio_rate, n = now_ms();
+         if (due > n + 1) { usleep((useconds_t)((due - n) * 1000)); continue; }
+         null_frames += PER;
+      }
       unsigned long avail = ring_w - ring_r;
       if (avail < PER) {
          /* バッファ不足: ALSA 側にまだ 1 ピリオド（period）以上残っていれば、無音を差し込まずに待つ */
