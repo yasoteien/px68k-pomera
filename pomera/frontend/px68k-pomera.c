@@ -353,12 +353,12 @@ static void *audio_thread(void *p)
    (void)p; pin_self(1);
    snd_pcm_t *pcm;
    if (snd_pcm_open(&pcm, opt_audio, SND_PCM_STREAM_PLAYBACK, 0) < 0) { logf_("audio open failed: %s\n", opt_audio); return NULL; }
-   /* ALSA 側のバッファ量は 120ms を目安にする */
-   if (snd_pcm_set_params(pcm, SND_PCM_FORMAT_S16_LE, SND_PCM_ACCESS_RW_INTERLEAVED, 2, audio_rate, 1, 120000) < 0) { logf_("audio params failed\n"); return NULL; }
+   /* ALSA 側のバッファ量は 186ms を目安にする（重い場面の計算の遅れを吸収するため） */
+   if (snd_pcm_set_params(pcm, SND_PCM_FORMAT_S16_LE, SND_PCM_ACCESS_RW_INTERLEAVED, 2, audio_rate, 1, 186000) < 0) { logf_("audio params failed\n"); return NULL; }
    /* 再生開始しきい値は約 93ms、過剰バッファの目安は約 186ms。LIMIT（約 372ms）を超えてたまった時
     * （このスレッドか ALSA の出力が止まっていた後）は、間引きで詰めると 2 倍速の音が 1 秒以上続くので、
     * 古い分を一度に捨てて START まで戻す */
-   enum { PER = 512, START = 4096, HIGH = 8192, LIMIT = 16384, TARGET = 1536 };
+   enum { PER = 512, START = 4096, HIGH = 8192, LIMIT = 16384, TARGET = 4096 }; /* TARGET: 重い場面で計算が一時的に遅れても音が尽きないよう、約 93ms 分を溜めておく */
    int16_t buf[(PER * 2) * 2];
    while (!audio_quit && ring_w - ring_r < START) usleep(1000);
    double last_rep = now_ms(); long dropped = 0, inserted = 0, prev_starve = 0, skipped = 0, stretched = 0, squeezed = 0;
