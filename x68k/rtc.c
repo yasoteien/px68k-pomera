@@ -45,7 +45,15 @@ uint8_t FASTCALL RTC_Read(uint32_t adr)
    static struct tm last_tm;
    struct tm *tm = &last_tm;
    time_t t      = time(NULL);
-   if (t != last_t) { localtime_r(&t, &last_tm); last_t = t; }
+   if (t != last_t)
+   {
+#ifdef _WIN32
+      localtime_s(&last_tm, &t); /* MinGW・MSVC には localtime_r が無い。引数の順は localtime_r と逆 */
+#else
+      localtime_r(&t, &last_tm);
+#endif
+      last_t = t;
+   }
 
    adr          &= 0x1f;
    if (!(adr & 1))
