@@ -4,6 +4,7 @@ Pomera DM250（Debian 13）で動く X68000 エミュレータです。urarawork
 
 - 概要・インストール・ライセンス: [pomera/README.md](pomera/README.md)
 - 取扱説明書: [pomera/MANUAL.md](pomera/MANUAL.md)
+- `x68-get` で入るソフトと起動のコマンドの一覧: [pomera/SOFTWARE.md](pomera/SOFTWARE.md)
 - 上流（px68k-libretro）の README: [README-libretro.MD](README-libretro.MD)・[README-libretro-JP.MD](README-libretro-JP.MD)
 
 ライセンスは GPL-2.0（[COPYING](COPYING)）です。Cyclone は GPL-2.0 と MAME License の二重ライセンスで、このリポジトリでは GPL-2.0 を選んで使っています。fmgen と、同梱している IPL-ROM・CGROM・Human68k には別のライセンス（利用条件）が適用されます。詳しくは [pomera/README.md](pomera/README.md) を参照してください。

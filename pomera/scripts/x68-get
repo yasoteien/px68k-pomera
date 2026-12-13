@@ -265,25 +265,35 @@ get_rc() { # get_rc [曲データディレクトリ]
 	fi
 }
 
+# ---- ソフトの一覧（正本）----
+# x68-get list と pomera/SOFTWARE.md（pomera/tools/gen_softlist.py で作る）は、この一覧から作る。
+# 1 行 1 本、「|」区切りで「入れる名前|起動のコマンド|ソフト名|ジャンル・中身|備考」。欄の中に「|」と「'」は書かない。コマンドは「`」で囲む（x68-get list では外して表示する）
+SOFTLIST='
+ch68|ch68|超連射 68K|縦スクロールシューティング|HDD を使う（ch68.hdf。リプレイを保存するため）。キーボードかパッド
+otoko|otoko|男弾|縦スクロールシューティング（FD 版）|キーボードかパッド
+otoko_g7|otoko_g7|男弾（新版）|縦スクロールシューティング（ZMUSIC で音楽あり）|otoko も一緒にダウンロードする（ZMUSIC などを取り出すため）
+sion2|sion2|SION II|3D シューティング|ディスク 2 枚（sion2.m3u）
+sion4|sion4|SION IV|3D ポリゴンシューティング|
+karatedo|karatedo|空手道|格闘|パッドが必要
+jong|jong|じょんぐ|麻雀|マウスで操作する
+greversi|greversi|ごーじゃすリバーシ|リバーシ|HDD を使う（greversi.hdf。約 12MB で FD に収まらないため）
+rc|rcsystem|RC-System|MIDI 演奏|MIDI 機器が必要。曲データは `x68-get rc <曲データディレクトリ>` で追加する
+sxwindow|sxwindow|SX-WINDOW ver3.1|シャープが無償公開したウインドウシステム|ディスク 2 枚（sxwindow.m3u）。マウスで操作する
+xc|xc|C Compiler PRO-68K ver2.1（XC）|シャープが無償公開した C コンパイラ。修正パッチを適用して C:\XC に置く|HDD を使う（xc.hdf）。プロンプトで作業し、`POWEROFF` で終了する
+sxkit|sxkit|Workroom SX-68K|SX-WINDOW 開発キット|HDD を使う（sxkit.hdf）。ディスク 2 枚（sxkit.m3u）。XC と SX-WINDOW も一緒にダウンロードする。`POWEROFF` で終了する
+sxtools|sxtools|SX-WINDOW 開発キット用ツール集|SX-WINDOW 上のインストーラで HDD にインストールして使う|sxkit の HDD を使う。ディスク 2 枚（sxtools.m3u）。sxkit も一緒にダウンロードする。`POWEROFF` で終了する
+'
 NAMES="ch68 otoko sion2 sion4 karatedo jong otoko_g7 greversi sxwindow xc sxkit sxtools"
 case "${1:-}" in
 	""|-h|--help) sed -n '2,12p' "$0" | sed 's/^# \{0,1\}//'; exit 0;;
 	list)
-		cat <<'EOF'
-ch68       超連射 68K（縦スクロールシューティング。リプレイを保存するため、ゲーム本体を HDD イメージ ch68.hdf に置く）
-otoko      男弾（縦スクロールシューティング、FD 版）
-otoko_g7   男弾（新版、ZMUSIC で音楽あり）
-sion2      SION II（3D シューティング、2 枚組）
-sion4      SION IV（3D ポリゴンシューティング）
-karatedo   空手道（格闘、要ジョイスティック）
-jong       じょんぐ（麻雀、マウスで操作）
-rc         RC-System（MIDI 演奏）。x68-get rc <曲データディレクトリ> で曲も入れる（起動は rcsystem）
-sxwindow   SX-WINDOW ver3.1（シャープが無償公開したウインドウシステム、マウスで操作）
-xc         C Compiler PRO-68K ver2.1（XC。修正パッチを適用して HDD イメージ xc.hdf の C:\XC に置く）
-sxkit      Workroom SX-68K（SX-WINDOW 開発キット。XC と SX-WINDOW も自動でダウンロードし、HDD イメージ sxkit.hdf を作成する）
-sxtools    SX-WINDOW 開発キット用ツール集（FD イメージを用意する。sxkit の環境で SX-WINDOW 上のインストーラから HDD にインストールして使う）
-greversi   ごーじゃすリバーシ（約 12MB。HDD イメージ greversi.hdf を作る）
-EOF
+		printf '%s\n' "$SOFTLIST" | tr -d '`' | while IFS='|' read -r n l t g note; do
+			[ -n "$n" ] || continue
+			printf '%-10s %s: %s' "$n" "$t" "$g"
+			[ "$l" = "$n" ] || printf '。起動は %s' "$l"
+			[ -z "$note" ] || printf '。%s' "$note"
+			echo
+		done
 		exit 0;;
 	all) set -- $NAMES;;
 	rc) SONGS=${2:-}; get_rc; echo "rc: $X68_HOME/games/rcsystem.xdf"; exit 0;;
