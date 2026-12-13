@@ -14,6 +14,23 @@ extern "C" {
 #include "opna.h"
 };
 
+/* Pomera 用: FM 音源（OPM）の合成を CPU1 の別スレッドで行う。
+ * 計算側の opm は、レジスタ・タイマー・状態の読み出し・割り込みをこれまでどおり受け持ち、Mix だけを呼ばない。
+ * 合成側の OPM（sopm）は、計算側と同じ順で「レジスタの書き込み」「Mix の 1 回（サンプル数）」「音量」「リセット」
+ * 「CSM のキーオン」を命令の列で受け取り、Mix と同じ区切りで MixRaw を呼んで、足す前の値をためる。
+ * 計算側は PCM を取り出す前（raudio_callback）に OPM_Settle() で、ためた値を ADPCM 入りの PCM に
+ * Mix と同じ式（StoreSample）で足す。区切り・順序・飽和の順を変えないので、出力は同期の時と同じになる。
+ * 環境変数 X68FMTHREAD=0 で、これまでどおり計算側で合成する。セーブステートは合成側の状態を持たない
+ * （Pomera のフロントエンドはセーブステートを使わない） */
+#if defined(PX68K_POMERA)
+#define FMQ_THREAD 1
+#endif
+#ifdef FMQ_THREAD
+static void fmq_push(uint8_t type, uint8_t reg, int32_t val);
+static int fmq_on;
+enum { FMQ_WRITE, FMQ_MIX, FMQ_VOL, FMQ_RESET, FMQ_CSM };
+#endif
+
 class MyOPM : public FM::OPM
 {
 public:
@@ -24,6 +41,7 @@ public:
 
 private:
 	virtual void Intr(bool);
+	virtual void TimerA();
 
 public:
 	int CurReg;
@@ -63,6 +81,9 @@ void MyOPM::WriteIO(uint32_t adr, uint8_t data)
 			::FDC_SetForceReady((data>>6)&1);
 		}
 		SetReg((int)CurReg, (int)data);
+#ifdef FMQ_THREAD
+		if (fmq_on) fmq_push(FMQ_WRITE, (uint8_t)CurReg, data);
+#endif
 	}
 	else
 		CurReg = (int)data;
@@ -73,6 +94,15 @@ void MyOPM::Intr(bool f)
 	if ( f ) ::MFP_Int(12);
 }
 
+/* タイマー A が溢れた時（Count の中）。CSM のキーオンを、合成側にも同じ位置で起こす */
+void MyOPM::TimerA()
+{
+	CSMKey();
+#ifdef FMQ_THREAD
+	if (fmq_on) fmq_push(FMQ_CSM, 0, 0);
+#endif
+}
+
 void MyOPM::Count2(uint32_t clock)
 {
 	CurCount += clock;
@@ -81,6 +111,160 @@ void MyOPM::Count2(uint32_t clock)
 }
 
 static MyOPM* opm = NULL;
+
+#ifdef FMQ_THREAD
+#include <pthread.h>
+#include <sched.h>
+#include <time.h>
+#include <stdlib.h>
+#include <string.h>
+#include <stdio.h>
+
+/* 合成側。割り込みは計算側だけが出す */
+class SynthOPM : public FM::OPM
+{
+private:
+	virtual void Intr(bool) {}
+};
+static SynthOPM *sopm;
+
+struct FmqCmd { uint8_t type; uint8_t reg; int32_t val; };
+#define FMQ_SIZE     65536 /* 命令の列（2 の累乗） */
+#define FMRAW_FRAMES 65536 /* 合成した値の輪（ステレオのサンプル数、2 の累乗） */
+static FmqCmd fmq[FMQ_SIZE];
+static uint32_t fmq_head, fmq_tail;      /* head は計算側、tail は合成側が進める */
+static int32_t fmraw[FMRAW_FRAMES * 2], fmtmp[FMRAW_FRAMES * 2];
+static uint32_t fm_produced;              /* 合成し終えたサンプル数（合成側が進める） */
+static uint32_t fm_requested, fm_settled; /* 頼んだ数・PCM に足し終えた数（計算側） */
+static uint8_t *fm_settle_ptr, *fm_pbsp, *fm_pbep;
+static volatile int fmq_quit;
+static pthread_t fmq_th;
+static long fmq_full_waits, fm_settle_waits, fm_cmds, fm_settle_timeouts;
+
+static inline void fm_relax(void)
+{
+#if defined(__arm__) || defined(__aarch64__)
+	__asm__ volatile("yield" ::: "memory");
+#else
+	sched_yield();
+#endif
+}
+
+static void fmq_push(uint8_t type, uint8_t reg, int32_t val)
+{
+	uint32_t h = fmq_head;
+	if (h - __atomic_load_n(&fmq_tail, __ATOMIC_ACQUIRE) >= FMQ_SIZE) {
+		fmq_full_waits++; /* 列が満杯: 合成側が空けるまで待つ（合成側は止まらずに読み進めている） */
+		while (h - __atomic_load_n(&fmq_tail, __ATOMIC_ACQUIRE) >= FMQ_SIZE) fm_relax();
+	}
+	FmqCmd &c = fmq[h & (FMQ_SIZE - 1)];
+	c.type = type; c.reg = reg; c.val = val;
+	__atomic_store_n(&fmq_head, h + 1, __ATOMIC_RELEASE);
+	fm_cmds++;
+}
+
+static void *fmq_main(void *)
+{
+	cpu_set_t set; CPU_ZERO(&set); CPU_SET(1, &set);
+	pthread_setaffinity_np(pthread_self(), sizeof set, &set);
+	/* フロントの音のスレッド（CPU1、SCHED_FIFO 40）より上にする。音のスレッドが回り続けると（出力先が null の時など）
+	 * 下の優先度では合成が動けず、計算側が待ち続けて止まる（Pomera は RT の制限が無効）。合成は 1 回が短く、
+	 * 仕事が無ければ眠るので、音のスレッドを長く止めない。失敗しても続ける */
+	struct sched_param sp; sp.sched_priority = 45;
+	pthread_setschedparam(pthread_self(), SCHED_FIFO, &sp);
+	uint32_t t = fmq_tail;
+	while (!fmq_quit) {
+		uint32_t h = __atomic_load_n(&fmq_head, __ATOMIC_ACQUIRE);
+		if (t == h) { struct timespec ts = { 0, 100000 }; nanosleep(&ts, NULL); continue; }
+		for (; t != h; t++) {
+			const FmqCmd &c = fmq[t & (FMQ_SIZE - 1)];
+			switch (c.type) {
+			case FMQ_WRITE: sopm->SetReg(c.reg, (uint32_t)c.val); break;
+			case FMQ_VOL:   sopm->SetVolume(c.val); break;
+			case FMQ_RESET: sopm->Reset(); break;
+			case FMQ_CSM:   sopm->CSMKey(); break;
+			case FMQ_MIX: {
+				int n = c.val;
+				sopm->MixRaw(fmtmp, n);
+				uint32_t p = fm_produced;
+				for (int i = 0; i < n; i++, p++) {
+					int32_t *r = &fmraw[(p & (FMRAW_FRAMES - 1)) * 2];
+					r[0] = fmtmp[2 * i]; r[1] = fmtmp[2 * i + 1];
+				}
+				__atomic_store_n(&fm_produced, p, __ATOMIC_RELEASE);
+				break;
+			}
+			}
+			__atomic_store_n(&fmq_tail, t + 1, __ATOMIC_RELEASE);
+		}
+	}
+	return NULL;
+}
+
+static void fmq_report(void)
+{
+	fprintf(stderr, "[fm] thread cmds=%ld samples=%u settle_waits=%ld settle_timeouts=%ld queue_full=%ld\n", fm_cmds, fm_settled, fm_settle_waits, fm_settle_timeouts, fmq_full_waits);
+}
+
+static void fmq_start(int clock)
+{
+	const char *e = getenv("X68FMTHREAD");
+	if (e && !strcmp(e, "0")) return;
+	sopm = new SynthOPM();
+	if (!sopm || !sopm->Init(clock, 44100)) { delete sopm; sopm = NULL; return; }
+	fmq_head = fmq_tail = 0; fm_produced = fm_requested = fm_settled = 0;
+	fm_settle_ptr = NULL; fmq_quit = 0; fmq_full_waits = fm_settle_waits = fm_cmds = fm_settle_timeouts = 0;
+	if (pthread_create(&fmq_th, NULL, fmq_main, NULL) != 0) { delete sopm; sopm = NULL; return; }
+	fmq_on = 1;
+	if (getenv("X68FMSTAT")) atexit(fmq_report); /* 試験用: 終了時に数を出す（フロントは retro_deinit を呼ばないため） */
+}
+
+static void fmq_stop(void)
+{
+	if (!fmq_on) return;
+	fmq_quit = 1;
+	pthread_join(fmq_th, NULL);
+	delete sopm; sopm = NULL;
+	fmq_on = 0;
+}
+#endif
+
+/* 合成側でためた値を、PCM の輪へ足す（PCM を取り出す前に呼ぶ）。合成側が追いつくまで待つ */
+void OPM_Settle(void)
+{
+#ifdef FMQ_THREAD
+	if (!fmq_on) return;
+	uint32_t need = fm_requested;
+	if (need == fm_settled) return;
+	uint32_t avail = __atomic_load_n(&fm_produced, __ATOMIC_ACQUIRE);
+	if ((int32_t)(avail - need) < 0) {
+		/* 合成側が追いつくまで待つ。100ms を超えたら（合成側が動けない時）、まだ無い分は FM を足さずに進め、
+		 * エミュレータを止めない（音が欠けるだけ。数は settle_timeouts） */
+		struct timespec t0, t1; clock_gettime(CLOCK_MONOTONIC, &t0);
+		fm_settle_waits++;
+		for (long spin = 1; (int32_t)((avail = __atomic_load_n(&fm_produced, __ATOMIC_ACQUIRE)) - need) < 0; spin++) {
+			fm_relax();
+			if (!(spin & 1023)) {
+				clock_gettime(CLOCK_MONOTONIC, &t1);
+				if ((t1.tv_sec - t0.tv_sec) * 1000000000L + (t1.tv_nsec - t0.tv_nsec) > 100000000L) { fm_settle_timeouts++; break; }
+			}
+		}
+	}
+	int16_t *d = (int16_t *)fm_settle_ptr;
+	for (uint32_t i = fm_settled; i != need; i++) {
+		if ((uint8_t *)d >= fm_pbep) d = (int16_t *)fm_pbsp;
+		static const int32_t zero[2] = { 0, 0 };
+		const int32_t *r = (int32_t)(i - avail) < 0 ? &fmraw[(i & (FMRAW_FRAMES - 1)) * 2] : zero;
+		/* OPM::Mix の StoreSample と同じ式 */
+		int v0 = d[0] + r[0], v1 = d[1] + r[1];
+		d[0] = (int16_t)(v0 > 0x7fff ? 0x7fff : (v0 < -0x8000 ? -0x8000 : v0));
+		d[1] = (int16_t)(v1 > 0x7fff ? 0x7fff : (v1 < -0x8000 ? -0x8000 : v1));
+		d += 2;
+	}
+	fm_settled = need;
+	fm_settle_ptr = (uint8_t *)d;
+#endif
+}
 
 int OPM_StateAction(StateMem *sm, int load, int data_only)
 {
@@ -99,12 +283,18 @@ int OPM_Init(int clock)
 		opm = NULL;
 		return 0;
 	}
+#ifdef FMQ_THREAD
+	fmq_start(clock);
+#endif
 	return 1;
 }
 
 
 void OPM_Cleanup(void)
 {
+#ifdef FMQ_THREAD
+	fmq_stop();
+#endif
 	delete opm;
 	opm = NULL;
 }
@@ -112,6 +302,9 @@ void OPM_Cleanup(void)
 void OPM_Reset(void)
 {
 	if ( opm ) opm->Reset();
+#ifdef FMQ_THREAD
+	if (fmq_on) fmq_push(FMQ_RESET, 0, 0);
+#endif
 }
 
 
@@ -130,6 +323,19 @@ void FASTCALL OPM_Write(uint32_t adr, uint8_t data)
 
 void OPM_Update(int16_t *buffer, int length, uint8_t *pbsp, uint8_t *pbep)
 {
+#ifdef FMQ_THREAD
+	if (fmq_on) {
+		/* 合成は合成側で行う。足す位置（PCM の輪の番地）は計算側で覚え、OPM_Settle() で足す */
+		if (fm_requested - fm_settled + (uint32_t)length > FMRAW_FRAMES / 2)
+			OPM_Settle();
+		if (fm_requested == fm_settled)
+			fm_settle_ptr = (uint8_t *)buffer;
+		fm_pbsp = pbsp; fm_pbep = pbep;
+		fmq_push(FMQ_MIX, 0, length);
+		fm_requested += (uint32_t)length;
+		return;
+	}
+#endif
 	if ( opm ) opm->Mix((int16_t*)buffer, length, pbsp, pbep);
 }
 
@@ -144,6 +350,9 @@ void OPM_SetVolume(uint8_t vol)
 {
 	int v = (vol)?((16-vol)*4):192;		// ���Τ��餤���ʤ�
 	if ( opm ) opm->SetVolume(-v);
+#ifdef FMQ_THREAD
+	if (fmq_on) fmq_push(FMQ_VOL, 0, -v);
+#endif
 }
 
 

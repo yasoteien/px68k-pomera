@@ -127,6 +127,7 @@ void raudio_callback(void *userdata, unsigned char *stream, int len)
    int lena, lenb, datalen;
    uint8_t *buf;
 
+   OPM_Settle(); /* FM 音源を別スレッドで合成している時、ためた分を PCM に足す */
 cb_start:
    if (pbrp <= pbwp)
    {
@@ -146,6 +147,7 @@ cb_start:
       {
 	      int length = (len - datalen) / 4;
 	      sound_send(length);
+	      OPM_Settle();
       }
 
       /* change to TYPEC or TYPED */
@@ -181,6 +183,7 @@ cb_start:
 	 {
 		 int length = (lenb - (pbwp - pbsp)) / 4;
 		 sound_send(length);
+		 OPM_Settle();
 	 }
 
          memcpy(rsndbuf, pbrp, lena);

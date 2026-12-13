@@ -550,5 +550,51 @@ void OPM::Mix(int16_t* buffer, int nsamples, uint8_t* pbsp, uint8_t* pbep)
 	}
 }
 
+// ---------------------------------------------------------------------------
+//	Mix と同じ計算で、出力へ足す前の値を書く（合成を別のスレッドで行う時に使う）。
+//	呼び出しの区切り（nsamples）と、その間のレジスタの書き込みを Mix と同じにすれば、
+//	出力に StoreSample で足した結果は Mix と同じになる
+//
+void OPM::MixRaw(int32_t* buffer, int nsamples)
+{
+	int i;
+	uint32_t activech=0;
+	for (i=0; i<8; i++)
+		activech = (activech << 2) | ch[i].Prepare();
+
+	if (activech & 0x5555)
+	{
+		if (reg01 & 0x02)
+			activech &= 0x5555;
+
+		ISample ibuf[8];
+		ISample* idest[8];
+		for (i=0; i<8; i++)
+			idest[i] = &ibuf[pan[i]];
+
+		for (i = 0; i < nsamples; i++)
+		{
+			ibuf[1] = ibuf[2] = ibuf[3] = 0;
+			if (activech & 0xaaaa)
+				LFO(), MixSubL(activech, idest);
+			else
+				LFO(), MixSub(activech, idest);
+
+			buffer[2 * i]     = IStoSample(ibuf[1] + ibuf[3]);
+			buffer[2 * i + 1] = IStoSample(ibuf[2] + ibuf[3]);
+		}
+	}
+	else
+	{
+		for (i = 0; i < nsamples * 2; i++)
+			buffer[i] = 0;
+	}
+}
+
+void OPM::CSMKey()
+{
+	OPM::TimerA();
+}
+
 }	// namespace FM
 
