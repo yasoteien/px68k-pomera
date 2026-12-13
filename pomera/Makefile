@@ -36,7 +36,7 @@ install: all
 	install -m 644 x68/POWEROFF.R x68/poweroff.s $(DESTDIR)$(LIBDIR)/x68/
 	install -m 755 frontend/px68k-pomera frontend/drmhz $(DESTDIR)$(BINDIR)/
 	for f in x68 x68-get; do sed 's|/usr/lib/px68k-pomera|$(LIBDIR)|' scripts/$$f > $(DESTDIR)$(BINDIR)/$$f; chmod 755 $(DESTDIR)$(BINDIR)/$$f; done
-	install -m 644 $(wildcard README.md MANUAL.md) $(TOP)/COPYING $(DESTDIR)$(DOCDIR)/
+	install -m 644 $(wildcard README.md MANUAL.md SOFTWARE.md) $(TOP)/COPYING $(DESTDIR)$(DOCDIR)/
 	install -m 644 $(TOP)/fmgen/readme.txt $(DESTDIR)$(DOCDIR)/fmgen-readme.txt
 ifeq ($(CYCLONE),1)
 	install -m 644 $(TOP)/m68000/cyclone/README.md $(DESTDIR)$(DOCDIR)/cyclone-README.md
