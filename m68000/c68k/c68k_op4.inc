@@ -462,7 +462,8 @@ case 0x4080:
 	res = -(uint32_t)src - ((CPU->flag_X >> 8) & 1);
 	CPU->flag_notZ |= res;
 	CPU->flag_V = (res & (uint32_t)src) >> 24;
-	CPU->flag_X = CPU->flag_C = (((uint32_t)src & res & 1) + ((uint32_t)src >> 1) + (res >> 1)) >> 23;
+	/* NEGX: C = X = Dm | Rm (borrow out of 0 - src - X). The NEG.L formula (carry out of src + res) gave 0 whenever X was set. */
+	CPU->flag_X = CPU->flag_C = ((uint32_t)src | res) >> 23;
 	CPU->flag_N = res >> 24;
 	*((uint32_t*)(&CPU->D[(Opcode >> 0) & 7])) = res;
 }
@@ -487,7 +488,8 @@ case 0x4090:
 	res = -(uint32_t)src - ((CPU->flag_X >> 8) & 1);
 	CPU->flag_notZ |= res;
 	CPU->flag_V = (res & (uint32_t)src) >> 24;
-	CPU->flag_X = CPU->flag_C = (((uint32_t)src & res & 1) + ((uint32_t)src >> 1) + (res >> 1)) >> 23;
+	/* NEGX: C = X = Dm | Rm (borrow out of 0 - src - X). The NEG.L formula (carry out of src + res) gave 0 whenever X was set. */
+	CPU->flag_X = CPU->flag_C = ((uint32_t)src | res) >> 23;
 	CPU->flag_N = res >> 24;
 	WRITE_LONG_F(adr, res)
 	POST_IO;
@@ -513,7 +515,8 @@ case 0x4098:
 	res = -(uint32_t)src - ((CPU->flag_X >> 8) & 1);
 	CPU->flag_notZ |= res;
 	CPU->flag_V = (res & (uint32_t)src) >> 24;
-	CPU->flag_X = CPU->flag_C = (((uint32_t)src & res & 1) + ((uint32_t)src >> 1) + (res >> 1)) >> 23;
+	/* NEGX: C = X = Dm | Rm (borrow out of 0 - src - X). The NEG.L formula (carry out of src + res) gave 0 whenever X was set. */
+	CPU->flag_X = CPU->flag_C = ((uint32_t)src | res) >> 23;
 	CPU->flag_N = res >> 24;
 	WRITE_LONG_F(adr, res)
 	POST_IO;
@@ -539,7 +542,8 @@ case 0x40A0:
 	res = -(uint32_t)src - ((CPU->flag_X >> 8) & 1);
 	CPU->flag_notZ |= res;
 	CPU->flag_V = (res & (uint32_t)src) >> 24;
-	CPU->flag_X = CPU->flag_C = (((uint32_t)src & res & 1) + ((uint32_t)src >> 1) + (res >> 1)) >> 23;
+	/* NEGX: C = X = Dm | Rm (borrow out of 0 - src - X). The NEG.L formula (carry out of src + res) gave 0 whenever X was set. */
+	CPU->flag_X = CPU->flag_C = ((uint32_t)src | res) >> 23;
 	CPU->flag_N = res >> 24;
 	WRITE_LONG_F(adr, res)
 	POST_IO;
@@ -566,7 +570,8 @@ case 0x40A8:
 	res = -(uint32_t)src - ((CPU->flag_X >> 8) & 1);
 	CPU->flag_notZ |= res;
 	CPU->flag_V = (res & (uint32_t)src) >> 24;
-	CPU->flag_X = CPU->flag_C = (((uint32_t)src & res & 1) + ((uint32_t)src >> 1) + (res >> 1)) >> 23;
+	/* NEGX: C = X = Dm | Rm (borrow out of 0 - src - X). The NEG.L formula (carry out of src + res) gave 0 whenever X was set. */
+	CPU->flag_X = CPU->flag_C = ((uint32_t)src | res) >> 23;
 	CPU->flag_N = res >> 24;
 	WRITE_LONG_F(adr, res)
 	POST_IO;
@@ -593,7 +598,8 @@ case 0x40B0:
 	res = -(uint32_t)src - ((CPU->flag_X >> 8) & 1);
 	CPU->flag_notZ |= res;
 	CPU->flag_V = (res & (uint32_t)src) >> 24;
-	CPU->flag_X = CPU->flag_C = (((uint32_t)src & res & 1) + ((uint32_t)src >> 1) + (res >> 1)) >> 23;
+	/* NEGX: C = X = Dm | Rm (borrow out of 0 - src - X). The NEG.L formula (carry out of src + res) gave 0 whenever X was set. */
+	CPU->flag_X = CPU->flag_C = ((uint32_t)src | res) >> 23;
 	CPU->flag_N = res >> 24;
 	WRITE_LONG_F(adr, res)
 	POST_IO;
@@ -613,7 +619,8 @@ case 0x40B8:
 	res = -(uint32_t)src - ((CPU->flag_X >> 8) & 1);
 	CPU->flag_notZ |= res;
 	CPU->flag_V = (res & (uint32_t)src) >> 24;
-	CPU->flag_X = CPU->flag_C = (((uint32_t)src & res & 1) + ((uint32_t)src >> 1) + (res >> 1)) >> 23;
+	/* NEGX: C = X = Dm | Rm (borrow out of 0 - src - X). The NEG.L formula (carry out of src + res) gave 0 whenever X was set. */
+	CPU->flag_X = CPU->flag_C = ((uint32_t)src | res) >> 23;
 	CPU->flag_N = res >> 24;
 	WRITE_LONG_F(adr, res)
 	POST_IO;
@@ -633,7 +640,8 @@ case 0x40B9:
 	res = -(uint32_t)src - ((CPU->flag_X >> 8) & 1);
 	CPU->flag_notZ |= res;
 	CPU->flag_V = (res & (uint32_t)src) >> 24;
-	CPU->flag_X = CPU->flag_C = (((uint32_t)src & res & 1) + ((uint32_t)src >> 1) + (res >> 1)) >> 23;
+	/* NEGX: C = X = Dm | Rm (borrow out of 0 - src - X). The NEG.L formula (carry out of src + res) gave 0 whenever X was set. */
+	CPU->flag_X = CPU->flag_C = ((uint32_t)src | res) >> 23;
 	CPU->flag_N = res >> 24;
 	WRITE_LONG_F(adr, res)
 	POST_IO;
@@ -653,7 +661,8 @@ case 0x409F:
 	res = -(uint32_t)src - ((CPU->flag_X >> 8) & 1);
 	CPU->flag_notZ |= res;
 	CPU->flag_V = (res & (uint32_t)src) >> 24;
-	CPU->flag_X = CPU->flag_C = (((uint32_t)src & res & 1) + ((uint32_t)src >> 1) + (res >> 1)) >> 23;
+	/* NEGX: C = X = Dm | Rm (borrow out of 0 - src - X). The NEG.L formula (carry out of src + res) gave 0 whenever X was set. */
+	CPU->flag_X = CPU->flag_C = ((uint32_t)src | res) >> 23;
 	CPU->flag_N = res >> 24;
 	WRITE_LONG_F(adr, res)
 	POST_IO;
@@ -673,7 +682,8 @@ case 0x40A7:
 	res = -(uint32_t)src - ((CPU->flag_X >> 8) & 1);
 	CPU->flag_notZ |= res;
 	CPU->flag_V = (res & (uint32_t)src) >> 24;
-	CPU->flag_X = CPU->flag_C = (((uint32_t)src & res & 1) + ((uint32_t)src >> 1) + (res >> 1)) >> 23;
+	/* NEGX: C = X = Dm | Rm (borrow out of 0 - src - X). The NEG.L formula (carry out of src + res) gave 0 whenever X was set. */
+	CPU->flag_X = CPU->flag_C = ((uint32_t)src | res) >> 23;
 	CPU->flag_N = res >> 24;
 	WRITE_LONG_F(adr, res)
 	POST_IO;
