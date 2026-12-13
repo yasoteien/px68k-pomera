@@ -10,9 +10,15 @@
 #     X68MIDI   MIDI 出力先（例 hw:1,0,2。amidi -l で一覧）。X68MIDITYPE（LA・GM・GS・XG、既定 GS）
 #     X68OPTS   px68k-pomera へそのまま渡す追加オプション
 #   終了方法: ESC を 2 秒押し続ける
+#   x68 --reset-display: 液晶のリフレッシュレートを標準（59.993Hz）に戻して終了する（drmhz reset と同等）
 #
 # Copyright (C) 2026 yasoteien. GPL-2.0（リポジトリの COPYING）。
 set -eu
+if [ "${1:-}" = --reset-display ]; then
+	# エミュレータが異常終了したときや kill -9 で強制終了したときに、液晶のリフレッシュレートが戻らない場合に使う
+	if command -v drmhz >/dev/null 2>&1; then exec drmhz reset; fi
+	exec "$(cd "$(dirname "$0")/.." && pwd)/frontend/drmhz" reset   # リポジトリから直接使う時
+fi
 X68_HOME=${X68_HOME:-$HOME/x68k}
 LIBDIR=${X68_LIBDIR:-/usr/lib/px68k-pomera}
 BIN=px68k-pomera

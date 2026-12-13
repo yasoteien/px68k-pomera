@@ -359,6 +359,20 @@ static volatile unsigned char key_state[RETROK_LAST];
 static volatile uint16_t pad_bits[2];
 static int kbd_fd = -1;
 static volatile int want_quit;
+
+/* SIGTERM・SIGINT・SIGHUP を受けたら、普段の終了の道で終わる（液晶のリフレッシュレートを元に戻すため）。
+ * ハンドラーの中では旗を立てるだけにする（非同期シグナル安全）。SA_RESETHAND なので、2 度目のシグナルではすぐ終わる */
+static void on_quit_signal(int sig)
+{
+   (void)sig;
+   want_quit = 1; core_done = 1; shutdown_req = 1;
+}
+static void install_quit_signals(void)
+{
+   struct sigaction sa; memset(&sa, 0, sizeof sa);
+   sa.sa_handler = on_quit_signal; sa.sa_flags = SA_RESETHAND; sigemptyset(&sa.sa_mask);
+   sigaction(SIGTERM, &sa, NULL); sigaction(SIGINT, &sa, NULL); sigaction(SIGHUP, &sa, NULL);
+}
 static double esc_down_at;
 
 static unsigned linux_to_retrok(unsigned c)
@@ -641,8 +655,18 @@ static void sync_display(SDL_Renderer *ren, double hz)
       }
       if (res) drmModeFreeResources(res);
       if (fd >= 0 && crtc_id) { /* 終了時に戻すため、起動時の表示モードを保存しておく */
+         /* 終了時に戻すモードは、接続先の標準のモード（mode[0]。Pomera は 59.993Hz）にする。前回が落ちた・kill -9 で
+          * 止めた時、今のモードが前回の物（例 55.46Hz）のまま残っている事があり、それを元として覚えないため。
+          * 残っていれば、ここで標準のモードに戻してから始める（テキストコンソールから起動した時は、終了した時点で
+          * カーネルが標準に戻すので、普通はここを通らない） */
          drmModeCrtc *c0 = drmModeGetCrtc(fd, crtc_id);
-         if (c0) { sd_orig = c0->mode_valid ? c0->mode : base; sd_orig_valid = 1; drmModeFreeCrtc(c0); }
+         if (c0) {
+            if (c0->mode_valid && (c0->mode.clock != base.clock || c0->mode.htotal != base.htotal || c0->mode.vtotal != base.vtotal)) {
+               int r = drmModeSetCrtc(fd, crtc_id, c0->buffer_id, 0, 0, &conn_id, 1, &base);
+               fprintf(stderr, "sync-display: 前回の終了で残ったモード %s を標準のモード %s に戻しました -> %d\n", c0->mode.name, base.name, r);
+            }
+            sd_orig = base; sd_orig_valid = 1; drmModeFreeCrtc(c0);
+         }
          sd_fd = fd; sd_crtc_id = crtc_id; sd_conn_id = conn_id;
       }
    }
@@ -809,6 +833,7 @@ int main(int argc, char **argv)
 
    retro_set_environment(env_cb);
    retro_init();
+   install_quit_signals();
    retro_set_video_refresh(video_cb); retro_set_audio_sample(audio1_cb); retro_set_audio_sample_batch(audiob_cb);
    retro_set_input_poll(poll_cb); retro_set_input_state(input_cb);
    struct retro_game_info gi = { .path = disk };
