@@ -2424,7 +2424,17 @@ static void WinX68k_Exec(void)
          DSound_Send0(clk_line);
 
          vline++;
-         clk_next  = (int)(((int64_t)clk_total * (vline + 1)) / (VLINE_TOTAL ? VLINE_TOTAL : 1));
+         {
+            /* 走査線ごとに回るので、積が 32 ビットに収まる時（16MHz なら約 29 万 × 1024 以下で常に収まる）は
+             * 32 ビットで割る（ARMv7VE の udiv 1 命令。64 ビットの割り算は libgcc の関数呼び出しになる）。
+             * 収まらない時は従来どおり 64 ビットで割る。どちらも結果は同じ */
+            const uint32_t vt = VLINE_TOTAL ? VLINE_TOTAL : 1;
+            const uint64_t p  = (uint64_t)(uint32_t)clk_total * (vline + 1);
+            if (clk_total >= 0 && !(p >> 32))
+               clk_next = (int)((uint32_t)p / vt);
+            else
+               clk_next = (int)(((int64_t)clk_total * (vline + 1)) / vt);
+         }
          hsync     = 1;
       }
    } while (vline < VLINE_TOTAL);
