@@ -409,26 +409,14 @@ void Grp_DrawLine16(void)
 
 	x = (x ^ 0x1ff) + 1;
 
+	/* 512 ドットごとに行の頭へ戻す（実機・MAME と同じ。以前は 1 度だけ戻ってまっすぐ進み、次の行を読んでいた） */
 	v = v0 = 0;
-	i = 0;
-	if (x < TextDotX) {
-		for (; i < x; ++i) {
-			v = *srcp++;
-			if (v != 0) {
-				v0 = (v >> 8) & 0xff;
-				v &= 0x00ff;
-
-				v = Pal_Regs[Pal16Adr[v]];
-				v |= Pal_Regs[Pal16Adr[v0] + 2] << 8;
-				v = Pal16[v];
-			}
-			*destp++ = v;
-		}
-		srcp -= 0x200;
-	}
-
-	for (; i < TextDotX; ++i) {
+	for (i = 0; i < TextDotX; ++i) {
 		v = *srcp++;
+		if (--x == 0) {
+			srcp -= 0x200;
+			x = 512;
+		}
 		if (v != 0) {
 			v0 = (v >> 8) & 0xff;
 			v &= 0x00ff;
@@ -649,6 +637,7 @@ void FASTCALL Grp_DrawLine4(uint32_t page, int opaq)
 	uint32_t off;
 	uint32_t i;
 	uint16_t v;
+	int shift;
 
 	page &= 3;
 
@@ -660,89 +649,37 @@ void FASTCALL Grp_DrawLine4(uint32_t page, int opaq)
 	x = GrphScrollX[page] & 0x1ff;
 	off = y + x * 2;
 
-	x ^= 0x1ff;
+	x = (x ^ 0x1ff) + 1;			/* 行の終わりまでのドット数（以前は +1 が無く、1 ドット早く戻って 511 列目に前の行を出していた） */
 
 	srcp = (uint16_t *)(GVRAM + off + (page >> 1));
 	destp = (uint16_t *)Grp_LineBuf;
 
-	v = 0;
-	i = 0;
-
-	if (page & 1) {
-		if (opaq) {
-			if (x < TextDotX) {
-				for (; i < x; ++i) {
-					v = GET_WORD_W8(srcp);
-					srcp++;
-					v = GrphPal[(v >> 4) & 0xf];
-					*destp++ = v;
-				}
+	/*
+	 * 512 ドットごとに行の頭へ戻す（実機・MAME と同じ。以前は 1 度だけ戻ってまっすぐ進み、次の行を読んでいた）。
+	 * 使うのは 1 バイトの中の 4 ビットだけなので、そのバイトだけを読む
+	 */
+	shift = (page & 1) ? 4 : 0;
+	if (opaq) {
+		for (i = 0; i < TextDotX; ++i) {
+			v = (GET_LO_W8(srcp) >> shift) & 0x0f;
+			srcp++;
+			if (--x == 0) {
 				srcp -= 0x200;
+				x = 512;
 			}
-			for (; i < TextDotX; ++i) {
-				v = GET_WORD_W8(srcp);
-				srcp++;
-				v = GrphPal[(v >> 4) & 0xf];
-				*destp++ = v;
-			}
-		} else {
-			if (x < TextDotX) {
-				for (; i < x; ++i) {
-					v = GET_WORD_W8(srcp);
-					srcp++;
-					v = (v >> 4) & 0x0f;
-					if (v != 0x00)
-						*destp = GrphPal[v];
-					destp++;
-				}
-				srcp -= 0x200;
-			}
-			for (; i < TextDotX; ++i) {
-				v = GET_WORD_W8(srcp);
-				srcp++;
-				v = (v >> 4) & 0x0f;
-				if (v != 0x00)
-					*destp = GrphPal[v];
-				destp++;
-			}
+			*destp++ = GrphPal[v];
 		}
 	} else {
-		if (opaq) {
-			if (x < TextDotX) {
-				for (; i < x; ++i) {
-					v = GET_WORD_W8(srcp);
-					srcp++;
-					v = GrphPal[v & 0x0f];
-					*destp++ = v;
-				}
+		for (i = 0; i < TextDotX; ++i) {
+			v = (GET_LO_W8(srcp) >> shift) & 0x0f;
+			srcp++;
+			if (--x == 0) {
 				srcp -= 0x200;
+				x = 512;
 			}
-			for (; i < TextDotX; ++i) {
-				v = GET_WORD_W8(srcp);
-				srcp++;
-				v = GrphPal[v & 0x0f];
-				*destp++ = v;
-			}
-		} else {
-			if (x < TextDotX) {
-				for (; i < x; ++i) {
-					v = GET_WORD_W8(srcp);
-					srcp++;
-					v &= 0x0f;
-					if (v != 0x00)
-						*destp = GrphPal[v];
-					destp++;
-				}
-				srcp -= 0x200;
-			}
-			for (; i < TextDotX; ++i) {
-				v = GET_WORD_W8(srcp);
-				srcp++;
-				v &= 0x0f;
-				if (v != 0x00)
-					*destp = GrphPal[v];
-				destp++;
-			}
+			if (v != 0x00)
+				*destp = GrphPal[v];
+			destp++;
 		}
 	}
 }
@@ -817,8 +754,10 @@ void FASTCALL Grp_DrawLine16SP(void)
 		}
 
 		off += 2;
-		if (--x == 0)
+		if (--x == 0) {		/* 512 ドットごとに行の頭へ戻す（以前は 1 度だけ） */
 			off -= 0x400;
+			x = 512;
+		}
 	}
 }
 
@@ -876,8 +815,10 @@ void FASTCALL Grp_DrawLine8SP(int page)
 		off0 += 2;
 		if ((off0 & 0x3fe) == 0)
 			off0 -= 0x400;
-		if (--x == 0)
+		if (--x == 0) {		/* 512 ドットごとに行の頭へ戻す（以前は 1 度だけ） */
 			off -= 0x400;
+			x = 512;
+		}
 	}
 }
 
@@ -935,8 +876,10 @@ void FASTCALL Grp_DrawLine4SP(uint32_t page/*, int opaq*/)
          }
 
          off += 2;
-         if (--x == 0)
+         if (--x == 0) {  /* 512 ドットごとに行の頭へ戻す（以前は 1 度だけ） */
             off -= 0x400;
+            x = 512;
+         }
       }
    }
    else
@@ -965,8 +908,10 @@ void FASTCALL Grp_DrawLine4SP(uint32_t page/*, int opaq*/)
          }
 
          off += 2;
-         if (--x == 0)
+         if (--x == 0) {  /* 512 ドットごとに行の頭へ戻す（以前は 1 度だけ） */
             off -= 0x400;
+            x = 512;
+         }
       }
    }
 }
@@ -1013,8 +958,13 @@ void FASTCALL Grp_DrawLine4hSP(void)
          Grp_LineBufSP2[i] = 0;
       }
 
-      if (--x == 0)
-         srcp -= 0x400;
+      if (--x == 0) {
+         /* Grp_DrawLine4h と同じく、512 ドットごとに行の頭へ戻って左右の半分を切り替える（1024 で回る）。
+          * 以前は 2 行前へ戻り（0x400 語）、半分も切り替えなかった */
+         srcp -= 0x200;
+         bits ^= 4;
+         x = 512;
+      }
    }
 }
 
