@@ -39,6 +39,9 @@ uint16_t	BG_PriBuf[1600];
 
 uint32_t	VLINEBG = 0;
 
+static void Sprite_RebuildLists(void);
+static void Sprite_UpdateList(int n);
+
 int BG_StateAction(StateMem *sm, int load, int data_only)
 {
 	SFORMAT StateRegs[] = 
@@ -73,6 +76,9 @@ int BG_StateAction(StateMem *sm, int load, int data_only)
 
 	int ret = PX68KSS_StateAction(sm, load, data_only, StateRegs, "X68K_BG", false);
 
+	if (load)
+		Sprite_RebuildLists();
+
 	return ret;
 }
 
@@ -88,6 +94,7 @@ void BG_Init(void)
 	for (i=0; i<0x12; i++)
 		BG_Write(0xeb0800+i, 0);
 	BG_CHREND = 0x8000;
+	Sprite_RebuildLists();
 }
 
 uint8_t FASTCALL BG_Read(uint32_t adr)
@@ -142,6 +149,7 @@ void FASTCALL BG_Write(uint32_t adr, uint8_t data)
 			UPDATE_TDL(t);
 
 			Sprite_Regs[adr] = data;
+			Sprite_UpdateList(adr >> 3);
 
 			t = (*pw + v) & 0x3ff;
 			if (t != t0) {
@@ -286,7 +294,142 @@ struct SPRITECTRLTBL {
 } __attribute__ ((packed));
 typedef struct SPRITECTRLTBL SPRITECTRLTBL_T;
 
-static INLINE void Sprite_DrawLineMcr(int pri)
+/*
+ * 走査線ごとに載るスプライトの一覧。
+ * 元は走査線ごと・優先度ごとに 128 個すべての Y を見ていた。
+ * Y の判定 (VLINEBG - BG_VLINE + 16 - (posy & 0x3ff)) <= 15（uint32）は、
+ * key = VLINEBG - BG_VLINE + 16 とすると posy <= key <= posy + 15 と同じなので、
+ * key ごとに載るスプライトのビット（128 ビット）を持っておく。
+ * 表は Sprite_Regs の書き込みのたびに差分で直す。X の判定・模様の向きなどは描く時に今の値を読む。
+ */
+#define SPR_KEY_MAX	(1024 + 15)
+static uint32_t	Spr_LineMask[SPR_KEY_MAX][4];	/* key ごと: bit n = スプライト n が載る */
+static uint32_t	Spr_PriMask[4][4];		/* 優先度ごと: bit n = スプライト n の PRW */
+static uint16_t	Spr_PosY[128];			/* 表に入れた posy & 0x3ff */
+static uint8_t	Spr_Pri[128];			/* 表に入れた PRW & 3 */
+static const uint32_t Spr_NoMask[4] = { 0, 0, 0, 0 };
+
+static void Sprite_SetLines(int n, uint32_t posy, int on)
+{
+	uint32_t bit = 1u << (n & 31);
+	int w = n >> 5;
+	uint32_t k;
+
+	for (k = posy; k < posy + 16; k++) {
+		if (on)
+			Spr_LineMask[k][w] |= bit;
+		else
+			Spr_LineMask[k][w] &= ~bit;
+	}
+}
+
+static void Sprite_UpdateList(int n)
+{
+	SPRITECTRLTBL_T *sctp = &((SPRITECTRLTBL_T *)Sprite_Regs)[n];
+	uint32_t posy = sctp->sprite_posy & 0x3ff;
+	uint8_t pri = sctp->sprite_ply & 3;
+	uint32_t bit = 1u << (n & 31);
+	int w = n >> 5;
+
+	if (posy != Spr_PosY[n]) {
+		Sprite_SetLines(n, Spr_PosY[n], 0);
+		Sprite_SetLines(n, posy, 1);
+		Spr_PosY[n] = (uint16_t)posy;
+	}
+	if (pri != Spr_Pri[n]) {
+		Spr_PriMask[Spr_Pri[n]][w] &= ~bit;
+		Spr_PriMask[pri][w] |= bit;
+		Spr_Pri[n] = pri;
+	}
+}
+
+static void Sprite_RebuildLists(void)
+{
+	SPRITECTRLTBL_T *sct = (SPRITECTRLTBL_T *)Sprite_Regs;
+	int n;
+
+	memset(Spr_LineMask, 0, sizeof(Spr_LineMask));
+	memset(Spr_PriMask, 0, sizeof(Spr_PriMask));
+	for (n = 0; n < 128; n++) {
+		Spr_PosY[n] = sct[n].sprite_posy & 0x3ff;
+		Spr_Pri[n] = sct[n].sprite_ply & 3;
+		Sprite_SetLines(n, Spr_PosY[n], 1);
+		Spr_PriMask[Spr_Pri[n]][n >> 5] |= 1u << (n & 31);
+	}
+}
+
+/* その走査線に載るスプライトのビット（4 語）を返す */
+static INLINE const uint32_t *Sprite_LineMask(void)
+{
+	uint32_t key = VLINEBG - (uint32_t)BG_VLINE + 16;
+	return (key < SPR_KEY_MAX) ? Spr_LineMask[key] : Spr_NoMask;
+}
+
+static INLINE void Sprite_DrawLineMcr(int pri, const uint32_t *line)
+{
+	SPRITECTRLTBL_T *sct = (SPRITECTRLTBL_T *)Sprite_Regs;
+	uint32_t y;
+	uint32_t t;
+	int n, w;
+
+	/* 元と同じく番号の大きい方から描く */
+	for (w = 3; w >= 0; --w) {
+		uint32_t m = line[w] & Spr_PriMask[pri][w];
+		while (m) {
+			int b = 31 - __builtin_clz(m);
+			SPRITECTRLTBL_T *sctp;
+
+			m &= ~(1u << b);
+			n = (w << 5) + b;
+			sctp = &sct[n];
+
+			t = (sctp->sprite_posx + BG_HAdjust) & 0x3ff;
+			if (t >= TextDotX + 16)
+				continue;
+
+			y = sctp->sprite_posy & 0x3ff;
+			y -= VLINEBG;
+			y += BG_VLINE;
+			y = -y;
+			y += 16;
+
+			if (y <= 15) {
+				uint8_t *p;
+				uint32_t pal;
+				int i, d;
+
+				if (sctp->sprite_ctrl < 0x4000) {
+					p = &BGCHR16[((sctp->sprite_ctrl * 256) & 0xffff)  + (y * 16)];
+					d = 1;
+				} else  if ((sctp->sprite_ctrl - 0x4000) & 0x8000) {
+					p = &BGCHR16[((sctp->sprite_ctrl * 256) & 0xffff) + (((y * 16) & 0xff) ^ 0xf0) + 15];
+					d = -1;
+				} else if ((int16_t)(sctp->sprite_ctrl) >= 0x4000) {
+					p = &BGCHR16[((sctp->sprite_ctrl * 256) & 0xffff) + (y * 16) + 15];
+					d = -1;
+				}  else {
+					p = &BGCHR16[((sctp->sprite_ctrl << 8) & 0xffff)  + (((y * 16) & 0xff) ^ 0xf0)];
+					d = 1;
+				}
+
+				for (i = 0; i < 16; i++, t++, p += d) {
+					pal = *p & 0xf;
+					if (pal) {
+						pal |= (sctp->sprite_ctrl >> 4) & 0xf0;
+						if (BG_PriBuf[t] >= n * 8) {
+							BG_LineBuf[t] = TextPal[pal];
+							Text_TrFlag[t] |= 2;
+							BG_PriBuf[t] = n * 8;
+						}
+					}
+				}
+			}
+		}
+	}
+}
+
+#ifdef SPRITE_VERIFY
+static void Sprite_DrawLineMcr_Ref(int pri)
 {
 	SPRITECTRLTBL_T *sct = (SPRITECTRLTBL_T *)Sprite_Regs;
 	uint32_t y;
@@ -342,6 +485,8 @@ static INLINE void Sprite_DrawLineMcr(int pri)
 		}
 	}
 }
+
+#endif
 
 #define BG_DRAWLINE_LOOPY(cnt) \
 { \
@@ -468,9 +613,81 @@ static INLINE void BG_DrawLineMcr16_ng(uint16_t BGTOP,
    bg_drawline_loopx16(BGTOP, BGScrollX, BGScrollY, 0, 1);
 }
 
+#ifdef SPRITE_VERIFY
+/*
+ * 検証用（既定では組み込まない）: 毎走査線・優先度ごとに、一覧で描いた結果と元の総当たりで描いた結果を比べる。
+ * 画面には元の方の結果を残す。不一致の数は終了時に stderr へ出す。
+ */
+#include <stdio.h>
+static unsigned long spr_v_calls, spr_v_hits, spr_v_set_bad, spr_v_buf_bad, spr_v_drew;
+static uint16_t spr_v_line[1600], spr_v_pri[1600];
+static uint8_t spr_v_tr[1040];
+static uint16_t spr_v_line2[1600], spr_v_pri2[1600];
+static uint8_t spr_v_tr2[1040];
+
+static void Sprite_VerifyDraw(int pri, const uint32_t *line)
+{
+	SPRITECTRLTBL_T *sct = (SPRITECTRLTBL_T *)Sprite_Regs;
+	uint32_t want[4] = { 0, 0, 0, 0 };
+	int n, w;
+
+	spr_v_calls++;
+	for (n = 0; n < 128; n++) {
+		uint32_t y;
+		if ((sct[n].sprite_ply & 3) != pri)
+			continue;
+		y = sct[n].sprite_posy & 0x3ff;
+		y -= VLINEBG;
+		y += BG_VLINE;
+		y = -y;
+		y += 16;
+		if (y <= 15)
+			want[n >> 5] |= 1u << (n & 31);
+	}
+	for (w = 0; w < 4; w++) {
+		if (want[w])
+			spr_v_hits++;
+		if (want[w] != (line[w] & Spr_PriMask[pri][w])) {
+			if (spr_v_set_bad++ < 20)
+				fprintf(stderr, "SPRITE_VERIFY set mismatch pri=%d w=%d want=%08x got=%08x VLINEBG=%u BG_VLINE=%d\n",
+				        pri, w, want[w], line[w] & Spr_PriMask[pri][w], VLINEBG, BG_VLINE);
+		}
+	}
+
+	memcpy(spr_v_line, BG_LineBuf, sizeof(spr_v_line));
+	memcpy(spr_v_pri, BG_PriBuf, sizeof(spr_v_pri));
+	memcpy(spr_v_tr, Text_TrFlag, sizeof(spr_v_tr));
+	Sprite_DrawLineMcr(pri, line);
+	memcpy(spr_v_line2, BG_LineBuf, sizeof(spr_v_line2));
+	memcpy(spr_v_pri2, BG_PriBuf, sizeof(spr_v_pri2));
+	memcpy(spr_v_tr2, Text_TrFlag, sizeof(spr_v_tr2));
+	memcpy(BG_LineBuf, spr_v_line, sizeof(spr_v_line));
+	memcpy(BG_PriBuf, spr_v_pri, sizeof(spr_v_pri));
+	memcpy(Text_TrFlag, spr_v_tr, sizeof(spr_v_tr));
+	Sprite_DrawLineMcr_Ref(pri);
+	if (memcmp(spr_v_line, BG_LineBuf, sizeof(spr_v_line)))
+		spr_v_drew++;
+	if (memcmp(spr_v_line2, BG_LineBuf, sizeof(spr_v_line2)) || memcmp(spr_v_pri2, BG_PriBuf, sizeof(spr_v_pri2))
+	    || memcmp(spr_v_tr2, Text_TrFlag, sizeof(spr_v_tr2))) {
+		if (spr_v_buf_bad++ < 20)
+			fprintf(stderr, "SPRITE_VERIFY buffer mismatch pri=%d VLINEBG=%u\n", pri, VLINEBG);
+	}
+}
+
+static void __attribute__((destructor)) Sprite_VerifyReport(void)
+{
+	fprintf(stderr, "SPRITE_VERIFY calls=%lu words_with_sprites=%lu drew=%lu set_mismatch=%lu buffer_mismatch=%lu\n",
+	        spr_v_calls, spr_v_hits, spr_v_drew, spr_v_set_bad, spr_v_buf_bad);
+}
+#define SPRITE_DRAW(pri, line)	Sprite_VerifyDraw((pri), (line))
+#else
+#define SPRITE_DRAW(pri, line)	Sprite_DrawLineMcr((pri), (line))
+#endif
+
 void FASTCALL BG_DrawLine(int opaq, int gd)
 {
 	int i;
+	const uint32_t *line;
 	void (*func8)(uint16_t, uint32_t, uint32_t), (*func16)(uint16_t, uint32_t, uint32_t);
 
 	if (opaq)
@@ -490,10 +707,12 @@ void FASTCALL BG_DrawLine(int opaq, int gd)
 	func8 = (gd)? BG_DrawLineMcr8 : BG_DrawLineMcr8_ng;
 	func16 = (gd)? BG_DrawLineMcr16 : BG_DrawLineMcr16_ng;
 
-	Sprite_DrawLineMcr(1);
+	line = Sprite_LineMask();
+
+	SPRITE_DRAW(1, line);
 	if ((BG_Regs[9] & 8) && (BG_CHRSIZE == 8)) /* BG1 on */
 		(*func8)(BG_BG1TOP, BG1ScrollX, BG1ScrollY);
-	Sprite_DrawLineMcr(2);
+	SPRITE_DRAW(2, line);
 	if (BG_Regs[9] & 1)
    { /* BG0 on */
 		if (BG_CHRSIZE == 8)
@@ -501,5 +720,5 @@ void FASTCALL BG_DrawLine(int opaq, int gd)
       else
 			(*func16)(BG_BG0TOP, BG0ScrollX, BG0ScrollY);
 	}
-	Sprite_DrawLineMcr(3);
+	SPRITE_DRAW(3, line);
 }
