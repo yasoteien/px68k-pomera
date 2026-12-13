@@ -59,6 +59,25 @@ static int OutsIp[4];
 static int OutsIpR[4];
 static int OutsIpL[4];
 
+/* 出力の直流を取る 1 次の高域通過（y = x - x' + a*y'、a = 1 - 2^-10、44.1kHz で約 6.9Hz、時定数約 23ms）。
+ * MSM6258 の予測値は差分を足していくだけ（漏れのない積分）なので、再生中のまま効果音を次々に
+ * 始める列（超連射 68K など、止める命令を出さずに再生の命令だけを書き直す列）では、前の音の終わりの
+ * 値を引き継いで直流がたまり、下限の -2048 に張り付くこともある。輪が空の間は最後の値を保つので、
+ * 鳴り終えた後もその値のまま 0 へ戻らない。実機では DA の後のアナログ回路で直流が消えている見込みで、
+ * ここでそれを置き換える（実機の回路は確かめていない。docs/x68k_opt/26_adpcm_dc.md）。
+ * 予測値・輪の中身・DMA の進み方は変えない。かけるのは輪から読んだ値（12 ビット）で、
+ * 音量・LPF・int16 での切り詰めより前。状態は小数部 16 ビットの整数で持ち、保持値は 0 ちょうどまで下がる */
+#define ADPCM_HPF_SHIFT 10
+static int32_t HpfX[2], HpfY[2];
+
+static INLINE int ADPCM_Hpf(int ch, int x)
+{
+   int32_t y = HpfY[ch] + (x - HpfX[ch]) * 65536 - (HpfY[ch] >> ADPCM_HPF_SHIFT);
+   HpfX[ch] = x;
+   HpfY[ch] = y;
+   return (y + 32768) >> 16;
+}
+
 int ADPCM_StateAction(StateMem *sm, int load, int data_only)
 {
 	SFORMAT StateRegs[] = 
@@ -93,6 +112,14 @@ int ADPCM_StateAction(StateMem *sm, int load, int data_only)
 	};
 
 	int ret = PX68KSS_StateAction(sm, load, data_only, StateRegs, "X68K_ADPC", false);
+
+	/* 高域通過の状態はセーブに入れない（形を変えない）。読み込んだ時は、保持している値を
+	 * 直流として扱い、段差を出さないところから始める */
+	if (load)
+	{
+		HpfX[0] = OldR; HpfX[1] = OldL;
+		HpfY[0] = HpfY[1] = 0;
+	}
 
 	return ret;
 }
@@ -169,6 +196,8 @@ void ADPCM_Update(int16_t *buffer, size_t length, uint8_t *pbsp, uint8_t *pbep)
             outl = OldL;
          }
 
+         outr       = ADPCM_Hpf(0, outr);
+         outl       = ADPCM_Hpf(1, outl);
          outr       = (int)(outr*40*ADPCM_VolumeShift);
          outs       = (outr + Outs[3]*2 + Outs[2] + Outs[1]*157 - Outs[0]*61) >> 8;
          Outs[2]    = Outs[3];
@@ -232,6 +261,8 @@ void ADPCM_Update(int16_t *buffer, size_t length, uint8_t *pbsp, uint8_t *pbep)
             outl = OldL;
          }
 
+         outr       = ADPCM_Hpf(0, outr);
+         outl       = ADPCM_Hpf(1, outl);
          outs       = (int)(outr*ADPCM_VolumeShift);
 
          OutsIpR[0] = OutsIpR[1];
@@ -393,6 +424,7 @@ void ADPCM_Init(void)
 	OutsIpR[0] = OutsIpR[1] = OutsIpR[2] = OutsIpR[3] = 0;
 	OutsIpL[0] = OutsIpL[1] = OutsIpL[2] = OutsIpL[3] = 0;
 	OldL = OldR = 0;
+	HpfX[0] = HpfX[1] = HpfY[0] = HpfY[1] = 0;
 
 	ADPCM_SetPan(0x0b);
 	ADPCM_InitTable();
