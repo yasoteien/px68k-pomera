@@ -104,6 +104,11 @@ int SASI_StateAction(StateMem *sm, int load, int data_only)
 
 	int ret = PX68KSS_StateAction(sm, load, data_only, StateRegs, "X68K_SASI", false);
 
+	/* ステートの読み込みの後は、開いている HDD のイメージを閉じ（書いた分は SD へ）、
+	 * 次のアクセスで Config.HDImage から開き直す */
+	if (load)
+		SASI_CloseImages();
+
 	return ret;
 }
 
@@ -124,6 +129,7 @@ static uint32_t FASTCALL SASI_Int(uint8_t irq)
 
 void SASI_Init(void)
 {
+	SASI_CloseImages();   /* リセット: 次のアクセスで開き直す */
 	SASI_Phase = 0;
 	SASI_Sector = 0;
 	SASI_Blocks = 0;
@@ -136,6 +142,147 @@ void SASI_Init(void)
 	SASI_Error = 0;
 	SASI_SenseStatPtr = 0;
 }
+
+#ifdef PX68K_POMERA
+/*
+ * Pomera 用: HDD のイメージを開いたままにする（2026-12-13）。
+ *
+ * 元の形（下の #else）は 256 バイトのセクタごとに file_open → seek → read/write → close
+ * をしていた。file_open の実体は libretro の VFS（stdio、fopen "r+b"）で、1 セクタごとに
+ * stat・openat・lseek・read（4KB）・close などのシステムコールが続く。
+ * ここでは、開いた fd とそのパスの写しを持ち、セクタごとに pread・pwrite を 1 回だけ呼ぶ。
+ *
+ * 書き込みの届き方: pwrite はセクタごとにすぐカーネル（ページキャッシュ）まで届く。
+ * 元の形も毎セクタ close していたので、ここまでは同じ（エミュレータが落ちても失われない）。
+ * SD まで届くのは、カーネルの書き戻し（Pomera では dirty_expire 30 秒＋writeback 5 秒）か、
+ * fd を閉じる時（イメージの差し替え・取り外し・リセット・ステートの読み込み）と
+ * プロセスの終了時の fdatasync。元の形も fsync はしていなかった。
+ * 書き込みのたびの fdatasync はしない。Pomera の SD では 1 回 5〜22ms（最大 900ms）かかり、
+ * 計算のスレッドで呼ぶと 1 コマの持ち時間（13.7〜18ms）を超えるため。
+ *
+ * 開けない時の扱いは元の形と同じ: 空のパス・無いファイル・ディレクトリは開けない（読みは
+ * 0 埋めで -1、書きは -1）。開けなかった事は覚えず、次のセクタで開き直す。読み書きで
+ * 開けなければ読み取りだけで開く（書きは 0 を返す）。EOF を越える読みは 0（読めた分は
+ * バッファに残る）、EOF を越える書きはファイルを伸ばす。
+ * 元の形と違う点: 同じパスのままファイルを別の物に置き換えられた時（rename など）は、
+ * 開いている古いファイルを読み続ける（閉じて開き直すまで）。
+ */
+#include <errno.h>
+#include <fcntl.h>
+#include <stdlib.h>
+#include <sys/stat.h>
+#include <unistd.h>
+
+static int  sasi_fd = -1;             /* 開いている HDD のイメージ（1 つだけ持つ） */
+static char sasi_fd_path[MAX_PATH];   /* sasi_fd を開いた時のパス（Config.HDImage と照らす） */
+static int  sasi_fd_dirty = 0;        /* 最後の fdatasync の後に書いたか */
+static int  sasi_atexit_done = 0;
+
+static void sasi_sync_at_exit(void)
+{
+	/* 終了時: 書いた分を SD へ届ける。閉じない（計算のスレッドがまだ動いている事があるため。
+	 * 閉じるのはプロセスの終了に任せる） */
+	if (sasi_fd >= 0 && sasi_fd_dirty)
+	{
+		fdatasync(sasi_fd);
+		sasi_fd_dirty = 0;
+	}
+}
+
+void SASI_CloseImages(void)
+{
+	if (sasi_fd < 0)
+		return;
+	if (sasi_fd_dirty)
+		fdatasync(sasi_fd);
+	close(sasi_fd);
+	sasi_fd          = -1;
+	sasi_fd_path[0]  = '\0';
+	sasi_fd_dirty    = 0;
+}
+
+/* 今のコマンドの HDD のイメージの fd を返す。開けなければ -1（覚えない） */
+static int sasi_image_fd(void)
+{
+	unsigned n = (unsigned)SASI_Device * 2 + SASI_Unit;
+	const char *path;
+	struct stat st;
+	int fd;
+
+	if (n >= sizeof(Config.HDImage) / sizeof(Config.HDImage[0]))
+		return -1;   /* 元の形は表の外を読んでいた。ここでは開けない扱いにする */
+	path = Config.HDImage[n];
+	if (sasi_fd >= 0 && strcmp(sasi_fd_path, path) == 0)
+		return sasi_fd;
+	SASI_CloseImages();
+	if (!path[0] || strlen(path) >= sizeof(sasi_fd_path))
+		return -1;
+	fd = open(path, O_RDWR | O_CLOEXEC);
+	if (fd < 0)
+		fd = open(path, O_RDONLY | O_CLOEXEC);
+	if (fd < 0)
+		return -1;
+	if (fstat(fd, &st) != 0 || S_ISDIR(st.st_mode))
+	{
+		close(fd);
+		return -1;
+	}
+	sasi_fd = fd;
+	strcpy(sasi_fd_path, path);
+	sasi_fd_dirty = 0;
+	if (!sasi_atexit_done)
+	{
+		sasi_atexit_done = 1;
+		atexit(sasi_sync_at_exit);
+	}
+	return fd;
+}
+
+static int16_t SASI_Seek(void)
+{
+	off_t off = (off_t)SASI_Sector << 8;
+	size_t got = 0;
+	int fd;
+
+	memset(SASI_Buf, 0, 256);
+	if ((fd = sasi_image_fd()) < 0)
+		return -1;
+	while (got < 256)
+	{
+		ssize_t r = pread(fd, SASI_Buf + got, 256 - got, off + got);
+		if (r < 0 && errno == EINTR)
+			continue;
+		if (r <= 0)
+			return 0;   /* EOF を越えた・読めない */
+		got += (size_t)r;
+	}
+	return 1;
+}
+
+static int16_t SASI_Flush(void)
+{
+	off_t off = (off_t)SASI_Sector << 8;
+	size_t put = 0;
+	int fd;
+
+	if ((fd = sasi_image_fd()) < 0)
+		return -1;
+	while (put < 256)
+	{
+		ssize_t r = pwrite(fd, SASI_Buf + put, 256 - put, off + put);
+		if (r < 0 && errno == EINTR)
+			continue;
+		if (r <= 0)
+			return 0;   /* 読み取りだけで開いた・空きが無い */
+		put += (size_t)r;
+		sasi_fd_dirty = 1;
+	}
+	return 1;
+}
+
+#else /* !PX68K_POMERA */
+
+void SASI_CloseImages(void) { }
 
 static int16_t SASI_Seek(void)
 {
@@ -176,6 +323,7 @@ error:
 	file_close(fp);
 	return 0;
 }
+#endif /* PX68K_POMERA */
 
 uint8_t FASTCALL SASI_Read(uint32_t adr)
 {
