@@ -438,6 +438,7 @@ MIDIFlex4 のように複数のポートがある機器は、ポートごとに�
 | MIDI の音が途中で止まった | MIDIFlex4 は Pomera の USB で固まることがあります（カーネルログに `urb status -115`）。USB を挿し直すと戻ります。固まっている間はエミュレータを終了できない場合がありますが、挿し直すと終了します |
 | キーボードが効かない | `keyboard: keyd virtual keyboard not found` が出ていないか。keyd が動いているか（`systemctl status keyd`）、`input` グループに入っているかを確認します |
 | 遅い・音が遅れる | `rt prio ... not allowed` が出ていないか。出ていれば、リアルタイム優先度が使えていません。`audio` グループと rtprio 50 の権限を確認します（`ulimit -r` が 50 以上）。裏で大きなファイルの転送などをしていないかも確認します。クロックを上げすぎていないか（目安は上の表） |
+| 音がぶつぶつ途切れる（ゲーム中など） | CPU 周波数ガバナー（governor）が `ondemand` になっていないかを `cat /sys/devices/system/cpu/cpu0/cpufreq/scaling_governor` で確認します。`ondemand` のままだと、動作中に Pomera の CPU 周波数が 216〜696MHz 程度に下がり、エミュレーションが間に合わずに音が途切れます。`echo schedutil \| sudo tee /sys/devices/system/cpu/cpu*/cpufreq/scaling_governor` で `schedutil` に切り替えると解消します（再起動すると元に戻ります）。SD イメージ（pomera-dm250-image）の 2026.12.13 以降は、既定で `schedutil` になっています |
 | 画面がちらつく | `sync-display: not kmsdrm` が出ていないか。X の上や SSH 越しではなく、Pomera のテキストコンソールから起動します。`sync-display: ... のモードを生成できません` が出る場合は、そのリフレッシュレートの表示モードを生成できていません |
 | 画面が出ない・描画が遅い | 起動時の `video=... GL_RENDERER=...` の行が Mali400 になっているか。ソフトウェアレンダリング（llvmpipe など）になっている場合は、`video`・`render` グループに入っているかを確認します |
 | 液晶のリフレッシュレートが戻らない（表示が乱れたままになる） | `x68 --reset-display`（`drmhz reset` と同等）を実行して、標準のリフレッシュレート（59.993Hz）に戻してください。現在のリフレッシュレートは `drmhz info` で確認できます |
