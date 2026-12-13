@@ -7,11 +7,16 @@
 #     --add <A:のパス>=<ファイル>  ローカルのファイルを追加する（例 \RCP.X=./rcp.x）
 #     --dir <A:のパス>=<ディレクトリ>  ローカルのディレクトリを中身ごと追加する
 #     --text <A:のパス>=<テキスト>   テキストファイルを書き込む（\n で改行、CRLF で書き込む。CONFIG.SYS など）
+#     --image <A:のパス>=<イメージ>[::<元のディレクトリ>]  ほかの FD・HDD イメージの中身を木ごと写す。名前は元のバイト列のまま
+#                           写す。同じ名前のファイルが既にあれば写さない（先に置いた物を優先する。中身が違う時は知らせる）
+#     --replace <A:のパス>=<ファイル>  ファイルを置き換える（無ければ追加する）
+#     --replace-text <A:のパス>=<テキスト>  テキストファイルを置き換える（無ければ追加する。書き方は --text と同じ）
+#     --mkdir <A:のパス>    空のディレクトリを作る
 #   mkfd.py --list <イメージ> [<A:のパス>]   ファイル一覧を表示する
 #   mkfd.py --get <イメージ> <A:のパス> <出力>  1 ファイル取り出す
 #   mkfd.py --append <イメージ> <A:のパス>=<ファイル>...  既存の FD・HDD イメージに追加する
 #   mkfd.py --add-poweroff <イメージ> <POWEROFF.R>  ソフト終了時に電源を切る（AUTOEXEC.BAT の末尾に追加する）
-#   mkfd.py --hdd <出力.hdf> [--add・--dir・--text ...]  40MB の SASI HDD イメージを作る（データ用。起動は FD から）
+#   mkfd.py --hdd <出力.hdf> [--add・--dir・--text・--image・--replace・--replace-text・--mkdir ...]  40MB の SASI HDD イメージを作る（データ用。起動は FD から）
 #
 # ブートセクタ（IPL と BPB）はベースからコピーする。HUMAN.SYS は IPL が読めるよう先頭に連続で置く。
 # ファイル名は Human68k 形式（基本名 18 文字・拡張子 3 文字まで）。
@@ -205,6 +210,88 @@ class Fd:
         self.d[self.cl_off(c):self.cl_off(c) + 64] = dot + dotdot
         return c
 
+    def _find_raw(self, dcl, e):
+        """dcl の中から、名前（8+3+10 バイト）が e と同じエントリを探す（オフセット or None）"""
+        for off in self.dir_slots(dcl):
+            x = self.d[off:off + 32]
+            if x[0] == 0:
+                return None
+            if x[0] != 0xe5 and not x[11] & 0x08 and x[0:11] == e[0:11] and x[12:22] == e[12:22]:
+                return off
+        return None
+
+    def _put_raw(self, dcl, e, cl, size):
+        """ほかのイメージのエントリ e を、名前・属性・日時を変えずに置く（クラスタとサイズだけ書き換える）"""
+        off = self._free_slot(dcl)
+        self.d[off:off + 32] = bytes(e[0:26]) + struct.pack("<HI", cl, size)
+
+    def copy_from(self, src, src_dcl, dst_dcl):
+        """src（別のイメージ）のディレクトリ src_dcl の中身を、このボリュームの dst_dcl へ木ごと写す。
+        名前はディレクトリエントリのバイト列のまま写す（半角カナ・漢字・小文字を変えないため）。
+        同じ名前のファイルが既にあれば写さない（先に置いた物を優先する）。同じ名前のディレクトリは中身を合わせる。
+        戻り値は（写したファイル数, 既にあって中身が違うので写さなかったファイルの名前の一覧）"""
+        n, skipped = 0, []
+        for off in src.dir_slots(src_dcl):
+            e = bytes(src.d[off:off + 32])
+            if e[0] == 0:
+                break
+            if e[0] == 0xe5 or e[11] & 0x08 or e[0:8] in (b".       ", b"..      "):
+                continue
+            c, size = struct.unpack("<HI", e[26:32])
+            hit = self._find_raw(dst_dcl, e)
+            if e[11] & 0x10:
+                if hit is not None:
+                    if not self.d[hit + 11] & 0x10:
+                        raise SystemExit("同じ名前のファイルがあるためディレクトリを写せません: "
+                                         + (e[0:8] + e[12:22].rstrip(b"\0")).decode("cp932", "replace").rstrip())
+                    sub = struct.unpack("<H", self.d[hit + 26:hit + 28])[0]
+                else:
+                    sub = self.alloc(1)
+                    self.d[self.cl_off(sub):self.cl_off(sub) + self.sec] = bytes(self.sec)
+                    self._put_raw(dst_dcl, e, sub, 0)
+                    dot = b".       " + b"   " + bytes([0x10]) + bytes(10) + struct.pack("<HHHI", 0, 0, sub, 0)
+                    dotdot = b"..      " + b"   " + bytes([0x10]) + bytes(10) + struct.pack("<HHHI", 0, 0, dst_dcl, 0)
+                    self.d[self.cl_off(sub):self.cl_off(sub) + 64] = dot + dotdot
+                k, s = self.copy_from(src, c, sub)
+                n += k
+                skipped += s
+                continue
+            data = b"".join(src.d[src.cl_off(x):src.cl_off(x) + src.sec] for x in src.chain(c))[:size]
+            if len(data) != size:
+                raise SystemExit("元のイメージのファイルが壊れています（クラスタが足りません）")
+            if hit is not None:
+                hc, hs = struct.unpack("<HI", self.d[hit + 26:hit + 32])
+                old = b"".join(self.d[self.cl_off(x):self.cl_off(x) + self.sec] for x in self.chain(hc))[:hs]
+                if old != data:   # 中身が同じなら黙って飛ばす（HUMAN.SYS など）。違う時は呼び出し側へ知らせる
+                    skipped.append((e[0:8] + e[12:22].rstrip(b"\0")).decode("cp932", "replace").rstrip()
+                                   + "." + e[8:11].decode("cp932", "replace").rstrip())
+                continue
+            nc = max(1, -(-size // self.sec)) if size else 0
+            cl = self.alloc(nc) if size else 0
+            for i in range(nc):
+                chunk = data[i * self.sec:(i + 1) * self.sec]
+                self.d[self.cl_off(cl + i):self.cl_off(cl + i) + len(chunk)] = chunk
+            self._put_raw(dst_dcl, e, cl, size)
+            n += 1
+        return n, skipped
+
+    def copy_image(self, dst, spec):
+        """--image <dst>=<イメージ>[::<元のディレクトリ>] の処理"""
+        img, _, sdir = spec.partition("::")
+        src = open_vol(open(img, "rb").read())
+        if sdir.strip("\\"):
+            _, _, hit = src.lookup(sdir)
+            if not hit or not hit[1] & 0x10:
+                raise SystemExit(f"{img} にディレクトリがありません: {sdir}")
+            scl = hit[2]
+        else:
+            scl = 0
+        dcl = self.mkdir(dst) if dst.strip("\\") else 0
+        n, skipped = self.copy_from(src, scl, dcl)
+        for p in skipped:
+            print(f"{img}: {p} は同じ名前の別のファイルが既にあるので写しません", file=sys.stderr)
+        return n
+
     def free_bytes(self):
         return sum(1 for c in range(2, self.nclus) if self.fat_get(c) == 0) * self.sec
 
@@ -294,6 +381,28 @@ def add_tree(fd, dst, src):
                 fd.write(dst + "\\" + name, f.read())
 
 
+def common_opt(fd, a, v):
+    """FD・HDD の作成で共通のオプション（--image・--replace・--replace-text・--mkdir）。処理したら True"""
+    if a == "--image":
+        dst, _, spec = v.partition("=")
+        fd.copy_image(dst, spec)
+    elif a == "--replace":
+        dst, _, src = v.partition("=")
+        with open(src, "rb") as f:
+            data = f.read()
+        fd.delete(dst)
+        fd.write(dst, data)
+    elif a == "--replace-text":
+        dst, _, src = v.partition("=")
+        fd.delete(dst)
+        fd.write(dst, src.replace("\\n", "\n").replace("\n", "\r\n").encode("cp932"))
+    elif a == "--mkdir":
+        fd.mkdir(v)
+    else:
+        return False
+    return True
+
+
 def main(argv):
     if len(argv) >= 2 and argv[1] == "--append":
         # mkfd.py --append <イメージ> <A:のパス>=<ファイル>...  既存の FD・HDD イメージに追加する（容量不足時は書き込まずに終了）
@@ -357,7 +466,7 @@ def main(argv):
                 add_tree(fd, dst, src)
             elif a == "--text":
                 fd.write(dst, src.replace("\\n", "\n").replace("\n", "\r\n").encode("cp932"))
-            else:
+            elif not common_opt(fd, a, v):
                 raise SystemExit(f"不明なオプションです: {a}")
         with open(out, "wb") as f:
             f.write(fd.d)
@@ -382,10 +491,12 @@ def main(argv):
             fd.write("\\COMMAND.X", base.read("\\COMMAND.X"))
             i += 1
             continue
-        if a not in ("--base-file", "--add", "--dir", "--text"):
+        if a not in ("--base-file", "--add", "--dir", "--text", "--image", "--replace", "--replace-text", "--mkdir"):
             raise SystemExit(f"不明なオプションです: {a}")
         v = args[i + 1]
         i += 2
+        if common_opt(fd, a, v):
+            continue
         if a == "--base-file":
             src_p, _, dst_p = v.partition("=")
             fd.write(dst_p or src_p, base.read(src_p))
