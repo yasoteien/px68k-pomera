@@ -35,6 +35,14 @@ uint32_t BusErrFlag       = 0;
 uint32_t BusErrHandling   = 0;
 static uint32_t BusErrAdr = 0;
 
+/* メイン RAM（0x000000〜0xbfffff）のワードの読み書きの近道。MEM はワードごとにバイトを入れ替えて
+ * 持つ（MEM[addr ^ 1]）ので、偶数番地のワードはリトルエンディアンのホストでは 16 ビットで
+ * そのまま読み書きできる。WebX68k の監視のフックを使う版とビッグエンディアンのホストでは使わない */
+#if defined(PX68K_NO_WEBX68K_HOOKS) && !defined(MSB_FIRST)
+#define MEM_RAM_FAST 1
+typedef uint16_t __attribute__((may_alias)) mem_u16_alias;
+#endif
+
 /*
  * ゲストRAM書き込みの実測用フック(WebX68k-storage側)。
  * JS側 (globalThis.__webx68kRamWatchLo / __webx68kRamWatchHi) が
@@ -928,6 +936,14 @@ void cpu_writemem24_word(uint32_t addr, uint32_t val)
 
 	BusErrFlag = 0;
 
+#ifdef MEM_RAM_FAST
+	if ((addr & 0x00ffffff) < 0x00c00000)
+	{
+		*(mem_u16_alias *)(MEM + (addr & 0x00ffffff)) = (uint16_t)val;
+		return;
+	}
+#endif
+
 	wm_cnt(addr, (val >> 8) & 0xff);
 	wm_main(addr + 1, val & 0xff);
 
@@ -1008,6 +1024,11 @@ cpu_readmem24_word(uint32_t addr)
 		return 0;
 
 	BusErrFlag = 0;
+
+#ifdef MEM_RAM_FAST
+	if ((addr & 0x00ffffff) < 0x00c00000)
+		return *(const mem_u16_alias *)(MEM + (addr & 0x00ffffff));
+#endif
 
 	v = rm_main(addr++) << 8;
 	v |= rm_main(addr);
