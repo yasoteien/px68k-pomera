@@ -751,7 +751,7 @@ static int make_mode(const drmModeModeInfo *base, double hz, drmModeModeInfo *ou
    snprintf(m.name, sizeof m.name, "%ux%u@%.2f", m.hdisplay, m.vdisplay, hz);
    *out = m; return 1;
 }
-static int sd_fd = -1; static uint32_t sd_crtc_id, sd_conn_id; static drmModeModeInfo sd_orig; static int sd_orig_valid, sd_changed;
+static int sd_fd = -1; static uint32_t sd_crtc_id, sd_conn_id; static drmModeModeInfo sd_orig, sd_set; static int sd_orig_valid, sd_changed, sd_verify_in;
 static void sync_display(SDL_Renderer *ren, double hz)
 {
    static int fd = -1; static uint32_t crtc_id, conn_id; static drmModeModeInfo base; static int ready;
@@ -784,7 +784,20 @@ static void sync_display(SDL_Renderer *ren, double hz)
    if (!crtc) return;
    int r = drmModeSetCrtc(fd, crtc_id, crtc->buffer_id, 0, 0, &conn_id, 1, &m);
    logf_("sync-display: %s (v=%u h=%u) -> %d\n", m.name, m.vtotal, m.htotal, r);
-   if (r == 0) sd_changed = 1;
+   if (r == 0) { sd_changed = 1; sd_set = m; sd_verify_in = 5; }
+   drmModeFreeCrtc(crtc);
+}
+/* 切り替えの 5 コマ後に、CRTC のモードが設定した物のままかを確かめ、違えば設定し直す */
+static void sync_display_verify(void)
+{
+   drmModeCrtc *crtc = drmModeGetCrtc(sd_fd, sd_crtc_id);
+   if (!crtc) return;
+   if (crtc->mode_valid && crtc->mode.clock == sd_set.clock && crtc->mode.htotal == sd_set.htotal && crtc->mode.vtotal == sd_set.vtotal)
+      logf_("sync-display: check %s ok\n", sd_set.name);
+   else {
+      int r = drmModeSetCrtc(sd_fd, sd_crtc_id, crtc->buffer_id, 0, 0, &sd_conn_id, 1, &sd_set);
+      logf_("sync-display: check found v=%u h=%u, reapply %s -> %d\n", crtc->mode.vtotal, crtc->mode.htotal, sd_set.name, r);
+   }
    drmModeFreeCrtc(crtc);
 }
 /* 終了時に、表示モードを起動時の設定へ戻す（SDL の終了処理だけに任せない） */
@@ -814,7 +827,8 @@ static int run_threaded(long nframes, double fps, SDL_Renderer *ren, double *tco
       { SDL_Event z; z.type = 0; pad_event(&z); }
       input_pump();
       if (want_quit) core_done = 1;
-      if (opt_sync_display && fabs(cur_fps - applied_hz) > 0.005) { applied_hz = cur_fps; sync_display(ren, applied_hz); }
+      /* SDL（KMSDRM）は最初の表示で元のモードを drmModeSetCrtc するので、切り替えはその後に行う */
+      if (opt_sync_display && presented > 0 && fabs(cur_fps - applied_hz) > 0.005) { applied_hz = cur_fps; sync_display(ren, applied_hz); }
       unsigned w = 0, h = 0; int got = 0;
       if (opt_sync_display) {
          static int started; static uint16_t *src;
@@ -834,6 +848,7 @@ static int run_threaded(long nframes, double fps, SDL_Renderer *ren, double *tco
          SDL_RenderClear(ren); if (tex) SDL_RenderCopy(ren, tex, NULL, &dst); SDL_RenderPresent(ren); /* VSync で液晶の更新を待つ */
          tpres[presented % STATN] = now_ms() - s0;
          presented++;
+         if (sd_verify_in > 0 && --sd_verify_in == 0) sync_display_verify();
          continue;
       }
       pthread_mutex_lock(&fb_mx);
