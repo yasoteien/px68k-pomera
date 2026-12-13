@@ -204,6 +204,12 @@ static long frames_dropped; /* 描画側が取得する前に上書きされた�
 #define QN 4
 static uint16_t *qbuf[QN]; static unsigned qw_[QN], qh_[QN];
 static volatile unsigned long q_w, q_r; static long q_drops, q_repeats;
+/* キューのスロットへは、前にそのスロットへ写してからコアが描いた行だけを写す（全面の写しは 768×512 で約 2ms かかる）。
+ * コアが px68k_take_drawn_lines を持たない時、画面の大きさ・番地が変わった時は、全面を写す */
+static void (*core_take_drawn)(uint8_t *out, unsigned n);
+static uint8_t q_stale[QN][1024]; static int q_valid[QN];
+static const void *q_src; static unsigned q_srcw, q_srch; static size_t q_srcpitch;
+static long q_rows_copied, q_verify_bad; static int q_verify = -1; /* X68VERIFYQ=1: 写した後にスロット全体を元と比べる（試験用） */
 
 static void video_cb(const void *d, unsigned w, unsigned h, size_t pitch)
 {
@@ -212,10 +218,27 @@ static void video_cb(const void *d, unsigned w, unsigned h, size_t pitch)
    if (opt_threaded) {
       if (vcount++ % opt_copy_every) return; /* N フレームに 1 回だけコピーする */
       if (opt_sync_display) {
+         /* 描いた行の印は、写さないコマの分もすべてのスロットにためる */
+         if (d != q_src || w != q_srcw || h != q_srch || pitch != q_srcpitch || !core_take_drawn || h > 1024) {
+            memset(q_valid, 0, sizeof q_valid); q_src = d; q_srcw = w; q_srch = h; q_srcpitch = pitch;
+         }
+         if (core_take_drawn && h <= 1024) {
+            uint8_t dl[1024]; core_take_drawn(dl, h);
+            for (int j = 0; j < QN; j++) for (unsigned y = 0; y < h; y++) q_stale[j][y] |= dl[y];
+         }
          if (q_w - q_r >= QN) { q_drops++; return; } /* キューが満杯（描画が遅れている）: 破棄する */
          int k = q_w % QN;
          if (!qbuf[k]) qbuf[k] = malloc(1024 * 1024 * 2);
-         for (unsigned y = 0; y < h; y++) memcpy(qbuf[k] + y * w, (const uint8_t *)d + y * pitch, w * 2);
+         if (!q_valid[k] || qw_[k] != w || qh_[k] != h) {
+            for (unsigned y = 0; y < h; y++) memcpy(qbuf[k] + y * w, (const uint8_t *)d + y * pitch, w * 2);
+            q_rows_copied += h; q_valid[k] = core_take_drawn && h <= 1024;
+         } else {
+            for (unsigned y = 0; y < h; y++)
+               if (q_stale[k][y]) { memcpy(qbuf[k] + y * w, (const uint8_t *)d + y * pitch, w * 2); q_rows_copied++; }
+         }
+         memset(q_stale[k], 0, sizeof q_stale[k]);
+         if (q_verify < 0) q_verify = getenv("X68VERIFYQ") && atoi(getenv("X68VERIFYQ"));
+         if (q_verify) for (unsigned y = 0; y < h; y++) if (memcmp(qbuf[k] + y * w, (const uint8_t *)d + y * pitch, w * 2)) q_verify_bad++;
          qw_[k] = w; qh_[k] = h; __sync_synchronize(); q_w++;
          return;
       }
@@ -705,6 +728,7 @@ static int run_threaded(long nframes, double fps, SDL_Renderer *ren, double *tco
    printf("core_ms avg=%.2f p50=%.2f p90=%.2f p99=%.2f max=%.2f | present_ms avg=%.2f p50=%.2f p90=%.2f max=%.2f | budget_ms=%.2f\n",
           sc / done, tcore[done / 2], tcore[done * 9 / 10], tcore[done * 99 / 100], tcore[done - 1],
           sp / np, tpres[np / 2], tpres[np * 9 / 10], tpres[np - 1], 1000.0 / cur_fps);
+   if (opt_sync_display) printf("queue rows_copied=%ld verify_bad=%ld repeats=%ld drops=%ld\n", q_rows_copied, q_verify_bad, q_repeats, q_drops);
    write_ppm(opt_ppm);
    sync_display_restore();
    SDL_Quit();
@@ -772,6 +796,7 @@ int main(int argc, char **argv)
    g_run = retro_run;
    if (getenv("X68TRACE")) trace_fp = fopen(getenv("X68TRACE"), "w");
    *(void **)&core_vline_frac = dlsym(h, "px68k_vline_frac");
+   *(void **)&core_take_drawn = dlsym(h, "px68k_take_drawn_lines");
    fprintf(stderr, "vline_frac=%s\n", core_vline_frac ? "yes" : "no");
 
    retro_set_environment(env_cb);
@@ -819,6 +844,7 @@ int main(int argc, char **argv)
       if (ft_cb) ft_cb(ft_ref); /* 1 フレーム分の時間を渡す（RetroArch の固定フレームステップと同じ） */
       retro_run();
       double b = now_ms();
+      if (opt_headless && opt_threaded && opt_sync_display) q_r = q_w; /* 画面なし: 描画側の代わりにキューを空ける（写しを本番と同じく毎コマ行う） */
       if (!opt_headless) {
          SDL_Event e;
          while (SDL_PollEvent(&e)) if (e.type == SDL_QUIT || (e.type == SDL_KEYDOWN && e.key.keysym.sym == SDLK_ESCAPE)) quit = 1;
@@ -869,6 +895,7 @@ int main(int argc, char **argv)
    printf("core_ms avg=%.2f p50=%.2f p90=%.2f max=%.2f | present_ms avg=%.2f p50=%.2f p90=%.2f max=%.2f | budget_ms=%.2f | fb=%ux%u audio_frames=%ld\n",
           sc / done, tcore[done / 2], tcore[done * 9 / 10], tcore[done - 1],
           sp / done, tpres[done / 2], tpres[done * 9 / 10], tpres[done - 1], 1000.0 / cur_fps, last_w, last_h, audio_frames);
+   if (opt_threaded && opt_sync_display) printf("queue rows_copied=%ld verify_bad=%ld\n", q_rows_copied, q_verify_bad);
    write_ppm(opt_ppm);
    if (!opt_headless) SDL_Quit();
    return 0;

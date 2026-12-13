@@ -52,6 +52,9 @@ uint16_t menu_buffer[800*600];
 extern uint8_t Debug_Text, Debug_Grp, Debug_Sp;
 
 static uint16_t *ScrBuf = 0;
+/* このコマで ScrBuf に描いた行（行番号ごとに 1）。ScrBuf へ書くのは WinDraw_DrawLine の VLINE の行だけなので、
+ * そこで立てる。フロントエンドは px68k_take_drawn_lines() で受け取り、描かれた行だけを写す */
+static uint8_t DrawnLine[1024];
 #ifdef __EMSCRIPTEN__
 int webx68k_draw_changed = 1;
 int webx68k_draw_skip = 0;
@@ -67,6 +70,16 @@ void WinDraw_Init(void)
 	WinDraw_Pal16B = 0x001f;
 
 	ScrBuf         = calloc(FULLSCREEN_WIDTH * FULLSCREEN_HEIGHT, 2); /* zeroed: lines not yet drawn must not show heap garbage */
+}
+
+/* フロントエンド用: 前に呼んでからコアが ScrBuf に描いた行を out[0..n-1] に返し（描いた行は 1）、印を消す。
+ * ScrBuf 以外（メニューの画面）を出している時、フロントエンドは全面を写すこと */
+void px68k_take_drawn_lines(uint8_t *out, unsigned n)
+{
+	if (n > 1024)
+		n = 1024;
+	memcpy(out, DrawnLine, n);
+	memset(DrawnLine, 0, sizeof(DrawnLine));
 }
 
 void WinDraw_Cleanup(void)
@@ -353,6 +366,7 @@ void WinDraw_DrawLine(void)
 	webx68k_draw_changed = 1;
 #endif
 	TextDirtyLine[VLINE] = 0;
+	DrawnLine[VLINE & 1023] = 1;
 
 	if (Debug_Grp)
 	{
