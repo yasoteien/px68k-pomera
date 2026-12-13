@@ -339,8 +339,36 @@ static void pin_self(int cpu)
 /* 1 ピリオドを書く。xrun（アンダーラン）なら回復して、同じ分をもう一度書く。回復できない時（機器を抜いた時など）は
  * 1 ピリオド分眠る。このスレッドが回り続けると、同じ CPU1 で下の優先度にいる FM 音源の合成のスレッドが動けず、
  * それを待つ計算のスレッドも止まるため */
-static void pcm_write(snd_pcm_t *pcm, const int16_t *buf, snd_pcm_uframes_t n)
+/* 出力の整え（ALSA へ渡す直前。X68AUDIOCLEAN=0 で切れる）:
+ * (1) 直流を取る 1 次の高域通過（約 5Hz）。鳴らした後に X68000 側の出力に直流が残っても 0 へ戻す。
+ * (2) ゼロクリップ: 絶対値が CLIP_TH 未満の値が CLIP_HOLD サンプル続いたら、約 5ms かけて 0 へ下げる。
+ *     大きな値が来たら約 1ms で戻す（急に切ると、それ自体がクリックになるため）。 */
+enum { CLIP_TH = 16, CLIP_HOLD = 441 };
+static int clean_on = 1;
+static float dc_x[2], dc_y[2], gate_g = 1.0f; static int quiet_n;
+static void audio_clean(int16_t *buf, size_t n)
 {
+   if (!clean_on) return;
+   const float R = 0.99929f; /* 1 - 2π×5/44100 */
+   for (size_t i = 0; i < n; i++) {
+      int loud = 0;
+      for (int c = 0; c < 2; c++) {
+         float x = buf[i * 2 + c], y = x - dc_x[c] + R * dc_y[c];
+         dc_x[c] = x; dc_y[c] = y;
+         if (y >= CLIP_TH || y <= -CLIP_TH) loud = 1;
+      }
+      if (loud) { quiet_n = 0; gate_g += 1.0f / 44.0f; if (gate_g > 1.0f) gate_g = 1.0f; }
+      else if (quiet_n < CLIP_HOLD) quiet_n++;
+      else { gate_g -= 1.0f / 220.0f; if (gate_g < 0.0f) gate_g = 0.0f; }
+      for (int c = 0; c < 2; c++) {
+         float v = dc_y[c] * gate_g;
+         buf[i * 2 + c] = (int16_t)(v > 32767.0f ? 32767 : (v < -32768.0f ? -32768 : v));
+      }
+   }
+}
+static void pcm_write(snd_pcm_t *pcm, int16_t *buf, snd_pcm_uframes_t n)
+{
+   audio_clean(buf, n);
    snd_pcm_sframes_t w = snd_pcm_writei(pcm, buf, n);
    if (w >= 0) return;
    audio_xrun++;
@@ -366,6 +394,7 @@ static void *audio_thread(void *p)
    const int adj_on = !(getenv("X68AUDIOADJ") && !strcmp(getenv("X68AUDIOADJ"), "0")); /* X68AUDIOADJ=0: 下のたまりの調整をしない（試験用） */
    /* 出力先が null の時は書き込みがすぐ返るので、書いた量に相当する時間だけ待つ（待たないと、このスレッドが CPU1 を使い切る） */
    const int pace_null = snd_pcm_type(pcm) == SND_PCM_TYPE_NULL;
+   clean_on = !(getenv("X68AUDIOCLEAN") && !strcmp(getenv("X68AUDIOCLEAN"), "0"));
    const double null_t0 = now_ms(); unsigned long null_frames = 0;
    while (!audio_quit && !core_done) { /* エミュレータ停止後のアンダーランは数えない */
       if (pace_null) {
@@ -381,10 +410,13 @@ static void *audio_thread(void *p)
          if (snd_pcm_delay(pcm, &delay) == 0 && delay > PER) { usleep(2000); continue; }
          /* 本当に尽きる直前だけ、最後のサンプル値を保持して埋める（0 埋めよりクリックノイズが出にくい） */
          audio_starve++;
+         /* 足りない分は、最後の値から約 5ms（220 サンプル）かけて 0 へなめらかに下げて埋める
+          * （最後の値を保ったままだと、溜めが戻った時に段差ができてクリックになるため） */
          int16_t l = 0, r = 0;
          for (size_t i = 0; i < PER; i++) {
-            if (i < avail) { unsigned long k = (ring_r + i) % RING_FRAMES; l = ring[k * 2]; r = ring[k * 2 + 1]; }
-            buf[i * 2] = l; buf[i * 2 + 1] = r;
+            if (i < avail) { unsigned long k = (ring_r + i) % RING_FRAMES; l = ring[k * 2]; r = ring[k * 2 + 1]; buf[i * 2] = l; buf[i * 2 + 1] = r; continue; }
+            size_t j = i - avail; float g = j < 220 ? 1.0f - (float)j / 220.0f : 0.0f;
+            buf[i * 2] = (int16_t)(l * g); buf[i * 2 + 1] = (int16_t)(r * g);
          }
          __sync_synchronize(); ring_r += avail; inserted += PER - avail;
          pcm_write(pcm, buf, PER);
