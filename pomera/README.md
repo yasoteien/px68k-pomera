@@ -65,7 +65,7 @@ Pomera 上でビルドする場合は、`gcc`・`g++`・`make`・`libsdl2-dev`�
 |---|---|
 | `/usr/bin/` | `px68k-pomera`、`drmhz`、`x68`、`x68-get` |
 | `/usr/lib/px68k-pomera/` | コア `px68k_libretro.so`、`system/`（ROM・Human68k）、`tools/mkfd.py`、`x68/POWEROFF.R` |
-| `/usr/share/doc/px68k-pomera/` | この README、MANUAL.md、COPYING、fmgen の readme |
+| `/usr/share/doc/px68k-pomera/` | この README、MANUAL.md、COPYING、fmgen の readme、Cyclone の README とライセンス |
 
 ## 最初の起動
 
@@ -103,6 +103,7 @@ X68MIDI=hw:1,0,0 x68 rcsystem
 ## ライセンス
 
 - このリポジトリのコード（コアへの改変と `pomera/` 以下のフロントエンド・スクリプト・ツール）は **GPL-2.0** です（リポジトリの `COPYING`）。
+- 68000 の CPU コア Cyclone（`m68000/cyclone/`）は、[notaz/cyclone68000](https://github.com/notaz/cyclone68000) の commit `fe89d4e` を取り込んだものです（Copyright (c) 2004,2011 FinalDave、Copyright (c) 2005-2011 Gražvydas "notaz" Ignotas）。GPL-2.0 と MAME License の二重ライセンスで、このリポジトリでは **GPL-2.0** を選んで使っています（`m68000/cyclone/License.txt`・`License-GPLv2.txt`）。
 - コアの元になったけろぴー（WinX68k）と fmgen には、それぞれ独自の条件があります。fmgen は「由来を明記する」「配布はフリーソフトとする」「改変したソースを配布するときは改変の内容を明示する」「`fmgen/readme.txt` を改変せずに添付する」などが条件です。このリポジトリは無償で、ソースを付けて配布しています。改変の内容は [MANUAL.md の「コアへの改変内容」](MANUAL.md#コアへの改変内容) に一覧があります。
 - `pomera/system/` の IPL-ROM・CGROM・Human68k 3.02 は、シャープ株式会社ほか権利各社のご好意により無償公開されたソフトウェアです。利用条件は [`pomera/system/許諾条件.txt`](system/許諾条件.txt) のとおりで、**シャープ X シリーズとそのエミュレータ上でのみ利用でき、営利を目的とする行為は禁止されています**。
 - `x68-get` でダウンロードするソフトはこのリポジトリに含まれていません。各作品の利用条件は、ダウンロード時に `~/x68k/docs/<名前>/` に保存される説明書に従ってください。
@@ -117,6 +118,7 @@ X68MIDI=hw:1,0,0 x68 rcsystem
 - kenyahiro 氏: PX68K への新しい C68K コアの取り込み
 - uraraworks 氏: WebX68k とそのコアである px68k-libretro（このリポジトリのベース）
 - cisc 氏: FM 音源の実装 fmgen
+- FinalDave 氏・notaz 氏: ARM 向けの 68000 CPU コア Cyclone（Pomera 用）
 - Stephane Dallongeville 氏ほか: 68000 の CPU コア C68K（Yabause 由来）
 - Karl Stenerud 氏: 68000 の CPU コア Musashi
 - シャープ株式会社ほか権利各社と、X68000 のソフトを無償公開した作者の皆様
