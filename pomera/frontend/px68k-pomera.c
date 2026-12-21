@@ -20,6 +20,7 @@
 #include <dlfcn.h>
 #include <stdio.h>
 #include <stdlib.h>
+#include <limits.h>
 #include <string.h>
 #include <stdarg.h>
 #include <time.h>
@@ -40,6 +41,7 @@ static void prof_sig(int sig, siginfo_t *si, void *uc)
 }
 
 static const char *opt_sysdir = ".";
+static char opt_browse[PATH_MAX]; /* コアのメニューで開くファイル一覧の初期ディレクトリ（起動した FD イメージまたは .m3u のディレクトリ） */
 static char opt_cpu[32] = "10";
 static const char *opt_ram = "12MB";
 static const char *opt_fskip = NULL; /* px68k_frameskip: "1/2 Frame" など */
@@ -204,6 +206,9 @@ static bool env_cb(unsigned cmd, void *data)
    case RETRO_ENVIRONMENT_GET_SAVE_DIRECTORY:
    case RETRO_ENVIRONMENT_GET_CONTENT_DIRECTORY:
       *(const char **)data = opt_sysdir; return true;
+   case RETRO_ENVIRONMENT_GET_FILE_BROWSER_START_DIRECTORY:
+      if (!opt_browse[0]) return false;
+      *(const char **)data = opt_browse; return true;
    case RETRO_ENVIRONMENT_SET_PIXEL_FORMAT:
       return *(enum retro_pixel_format *)data == RETRO_PIXEL_FORMAT_RGB565;
    case RETRO_ENVIRONMENT_GET_CAN_DUPE:
@@ -510,6 +515,7 @@ static unsigned linux_to_retrok(unsigned c)
       {KEY_LEFTALT,RETROK_LALT},{KEY_RIGHTALT,RETROK_RALT},{KEY_CAPSLOCK,RETROK_CAPSLOCK},
       {KEY_INSERT,RETROK_INSERT},{KEY_DELETE,RETROK_DELETE},{KEY_HOME,RETROK_HOME},{KEY_END,RETROK_END},
       {KEY_PAGEUP,RETROK_PAGEUP},{KEY_PAGEDOWN,RETROK_PAGEDOWN},{KEY_F11,RETROK_F11},{KEY_F12,RETROK_F12},
+      {KEY_LEFTMETA,RETROK_F12}, /* Pomera の menu/help キー: F12 キーがないため、コアのメニューの開閉に使う */
       {KEY_KP0,RETROK_KP0},{KEY_KP1,RETROK_KP1},{KEY_KP2,RETROK_KP2},{KEY_KP3,RETROK_KP3},{KEY_KP4,RETROK_KP4},
       {KEY_KP5,RETROK_KP5},{KEY_KP6,RETROK_KP6},{KEY_KP7,RETROK_KP7},{KEY_KP8,RETROK_KP8},{KEY_KP9,RETROK_KP9},
       {KEY_KPENTER,RETROK_KP_ENTER},{KEY_KPPLUS,RETROK_KP_PLUS},{KEY_KPMINUS,RETROK_KP_MINUS},
@@ -954,6 +960,10 @@ int main(int argc, char **argv)
    *(void **)&core_take_drawn = dlsym(h, "px68k_take_drawn_lines");
    logf_("vline_frac=%s\n", core_vline_frac ? "yes" : "no");
 
+   if (disk) { /* ファイル一覧の初期ディレクトリを、起動した FD イメージまたは .m3u のディレクトリにする（既定の / からたどる手間を省くため） */
+      char rp[PATH_MAX];
+      if (realpath(disk, rp)) { char *sl = strrchr(rp, '/'); if (sl) { sl[1] = '\0'; snprintf(opt_browse, sizeof opt_browse, "%s", rp); } }
+   }
    retro_set_environment(env_cb);
    retro_init();
    install_quit_signals();

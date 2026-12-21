@@ -7,7 +7,11 @@
 #define vline HOGEvline /* workaround for redefinition of 'vline' */
 
 #define TOSTR(s) #s
-#define PX68KVERSTR TOSTR(PX68K_VERSION)
+/* PX68K_VERSION は文字列（既定値は libretro.c と同じ）。以前は TOSTR で文字列化していたため、未定義のビルド構成ではマクロ名がそのまま表示されていた */
+#ifndef PX68K_VERSION
+#define PX68K_VERSION "0.15+"
+#endif
+#define PX68KVERSTR PX68K_VERSION
 
 extern	uint8_t*	FONT;
 

@@ -79,7 +79,7 @@ void WinDraw_Init(void)
 }
 
 /* フロントエンド用: 前回呼んでからコアが ScrBuf に描いた行を out[0..n-1] に返し（描いた行は 1）、フラグをクリアする。
- * ScrBuf 以外（メニューの画面）を出している時、フロントエンドは全面をコピーすること */
+ * メニュー画面を描画したとき（WinDraw_DrawMenu・WinDraw_DrawMenufile）は、全行の描画済みフラグを立てる */
 void px68k_take_drawn_lines(uint8_t *out, unsigned n)
 {
 	if (n > 1024)
@@ -1114,6 +1114,8 @@ void WinDraw_DrawMenu(int menu_state, int mkey_pos, int mkey_y, int *mval_y)
 
 	retro_pitch = MENU_WIDTH;
 	videoBuffer=(uint16_t*)menu_buffer;
+	/* メニュー画面は ScrBuf 以外に描画するため、全行を描画済みにしてフロントエンドへ画面全体をコピーさせる */
+	memset(DrawnLine, 1, sizeof(DrawnLine));
 
 }
 
@@ -1168,6 +1170,8 @@ void WinDraw_DrawMenufile(struct menu_flist *mfl)
 
 	retro_pitch = MENU_WIDTH;
 	videoBuffer=(uint16_t*)menu_buffer;
+	/* メニュー画面は ScrBuf 以外に描画するため、全行を描画済みにしてフロントエンドへ画面全体をコピーさせる */
+	memset(DrawnLine, 1, sizeof(DrawnLine));
 }
 
 void WinDraw_ClearMenuBuffer(void)
