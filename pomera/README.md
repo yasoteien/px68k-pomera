@@ -6,12 +6,13 @@
 
 - **16MHz（XVI 相当）の設定で、実時間（100%）の速さで動きます。** 起動時の既定値は 16MHz です。
 - 画面・音ありでスレッドを CPU コアに固定した状態では、**33MHz まで実時間（100%）の速さを維持できます**。このときのベンチマーク CHA2BEN（チャチャベンチ）は 0433 往復です（参考: XVI 実機 250、X68000 Z 127）。
+- テキストコンソールで起動した場合は、GPU を使わずに表示コントローラ（VOP）へ直接出力し、CPU の負荷を抑えています（2026.12.29 以降）。
 - **MIDI で外部音源を鳴らせます。** X68000 の MIDI ボード（CZ-6BM1）の出力を USB-MIDI 機器へ送ります。エミュレータの処理が一時的に遅れても、テンポは揺れません。
 - **画面がちらつきません。** 動かしている間だけ、液晶のリフレッシュレートを X68000 の画面モード（55.46Hz・61.46Hz など）に合わせます。
 - X68000 のフリーソフト（超連射 68K、男弾、SION II・IV、空手道、じょんぐ、ごーじゃすリバーシ、RC-System）と、シャープが無償公開したソフト（SX-WINDOW ver3.1、C Compiler PRO-68K ver2.1［XC］、Workroom SX-68K とそのツール集）を配布元からダウンロードし、起動可能なディスクイメージを作成するスクリプト `x68-get` があります。XC は修正パッチを適用して HDD イメージに格納するため、すぐに C のプログラムをコンパイルできます。
 - Human68k の起動用 FD イメージや SASI HDD イメージを作るツール `mkfd.py` が付いています（Python だけで動きます）。
 
-詳しい使い方は [MANUAL.md](MANUAL.md)（取扱説明書）を参照してください。設計の理由は MANUAL.md の[「構成」](MANUAL.md#構成)、計測値は[「クロックと動作速度の目安」](MANUAL.md#クロックと動作速度の目安)にあります。
+詳しい使い方は [MANUAL.md](MANUAL.md)（取扱説明書）を参照してください。設計の理由は MANUAL.md の[「構成」](MANUAL.md#構成)、計測値は[「クロックと動作速度の目安」](MANUAL.md#クロックと動作速度の目安)にあります。変更履歴は [CHANGELOG.md](CHANGELOG.md) にあります。
 
 ## 必要なもの
 
@@ -65,7 +66,7 @@ Pomera 上でビルドする場合は、`gcc`・`g++`・`make`・`libsdl2-dev`�
 |---|---|
 | `/usr/bin/` | `px68k-pomera`、`drmhz`、`x68`、`x68-get` |
 | `/usr/lib/px68k-pomera/` | コア `px68k_libretro.so`、`system/`（ROM・Human68k）、`tools/mkfd.py`、`x68/POWEROFF.R` |
-| `/usr/share/doc/px68k-pomera/` | この README、MANUAL.md、COPYING、fmgen の readme、Cyclone の README とライセンス |
+| `/usr/share/doc/px68k-pomera/` | この README、MANUAL.md、CHANGELOG.md、COPYING、fmgen の readme、Cyclone の README とライセンス |
 
 ## 最初の起動
 
