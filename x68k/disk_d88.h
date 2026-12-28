@@ -17,6 +17,7 @@ void D88_Init(void);
 void D88_Cleanup(void);
 int D88_SetFD(int drive, char* filename);
 int D88_Eject(int drive);
+int D88_Save(int drive);
 int D88_Seek(int drv, int trk, FDCID* id);
 int D88_ReadID(int drv, FDCID* id);
 int D88_WriteID(int drv, int trk, uint8_t* buf, int num);

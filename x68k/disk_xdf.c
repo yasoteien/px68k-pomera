@@ -2,6 +2,7 @@
 #include "../libretro/dosio.h"
 #include "fdc.h"
 #include "fdd.h"
+#include "fdsave.h"
 #include "disk_xdf.h"
 
 static char           XDFFile[4][MAX_PATH];
@@ -53,30 +54,30 @@ int XDF_SetFD(int drv, char* filename)
 }
 
 
+int XDF_Save(int drv)
+{
+	FDSAVE *s;
+
+	if ( !XDFImg[drv] ) return 0;
+	s = FDSave_Begin(XDFFile[drv]);
+	FDSave_Write(s, XDFImg[drv], 1261568);
+	return FDSave_End(s, 1261568);
+}
+
+
 int XDF_Eject(int drv)
 {
-	void *fp;
+	int ret = 1;
 
 	if ( !XDFImg[drv] ) {
 		memset(XDFFile[drv], 0, MAX_PATH);
 		return 0;
 	}
-	if ( !FDD_IsReadOnly(drv) ) {
-		if (!(fp = file_open(XDFFile[drv]))) goto xdf_eject_error;
-		file_seek(fp, 0, FSEEK_SET);
-		if ( file_lwrite(fp, XDFImg[drv], 1261568)!=1261568 ) goto xdf_eject_error;
-		file_close(fp);
-	}
+	if ( FDD_NeedSave(drv) ) ret = XDF_Save(drv);
 	free(XDFImg[drv]);
 	XDFImg[drv] = 0;
 	memset(XDFFile[drv], 0, MAX_PATH);
-	return 1;
-
-xdf_eject_error:
-	free(XDFImg[drv]);
-	XDFImg[drv] = 0;
-	memset(XDFFile[drv], 0, MAX_PATH);
-	return 0;
+	return ret;
 }
 
 

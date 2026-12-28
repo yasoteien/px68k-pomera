@@ -5,6 +5,7 @@ void XDF_Init(void);
 void XDF_Cleanup(void);
 int XDF_SetFD(int drive, char* filename);
 int XDF_Eject(int drive);
+int XDF_Save(int drive);
 int XDF_Seek(int drv, int trk, FDCID* id);
 int XDF_ReadID(int drv, FDCID* id);
 int XDF_WriteID(int drv, int trk, uint8_t *buf, int num);

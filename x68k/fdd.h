@@ -36,6 +36,8 @@ int FDD_IsReady(int drv);
 int FDD_IsReadOnly(int drv);
 int FDD_GetCurrentID(int drv, FDCID* id);
 void FDD_SetReadOnly(int drv);
+int FDD_NeedSave(int drv);
+int px68k_save_disks(void);
 void FDD_SetEMask(int drive, int emask);
 void FDD_SetAccess(int drive);
 void FDD_SetBlink(int drive, int blink);

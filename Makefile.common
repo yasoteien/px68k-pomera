@@ -65,6 +65,7 @@ SOURCES_C 		+= \
 				$(CORE_DIR)/x68k/dmac.c \
 				$(CORE_DIR)/x68k/fdc.c \
 				$(CORE_DIR)/x68k/fdd.c \
+				$(CORE_DIR)/x68k/fdsave.c \
 				$(CORE_DIR)/x68k/disk_d88.c \
 				$(CORE_DIR)/x68k/disk_dim.c \
 				$(CORE_DIR)/x68k/disk_xdf.c \

@@ -27,6 +27,7 @@ typedef struct {
 static FDDINFO fdd;
 static int (*SetFD[4])(int, char*)                             = { 0, XDF_SetFD,        D88_SetFD,        DIM_SetFD };
 static int (*Eject[4])(int)                                    = { 0, XDF_Eject,        D88_Eject,        DIM_Eject };
+static int (*Save[4])(int)                                     = { 0, XDF_Save,         D88_Save,         DIM_Save };
 static int (*Seek[4])(int, int, FDCID*)                        = { 0, XDF_Seek,         D88_Seek,         DIM_Seek };
 static int (*ReadID[4])(int, FDCID*)                           = { 0, XDF_ReadID,       D88_ReadID,       DIM_ReadID };
 static int (*WriteID[4])(int, int, uint8_t*, int)        = { 0, XDF_WriteID,      D88_WriteID,      DIM_WriteID };
@@ -45,6 +46,27 @@ int FDD_AccessDrive                                            = -1;
  * あったか」を表すので自動クリアしない。ホスト側が保存を終えた時点で明示的に落とす。
  */
 int FDD_DirtyMask                                              = 0;
+
+/* ゲストが書き換えて、まだイメージファイルへ保存していないドライブ（px68k-pomera で追加。FDD_DirtyMask は書き込みの試みで立ち、ホスト側が落とす物なので別に持つ） */
+static int need_save[4];
+
+int FDD_NeedSave(int drv)
+{
+	return (drv>=0)&&(drv<4)&&need_save[drv]&&!fdd.ROnly[drv];
+}
+
+/* 書き換えたディスクを、入れたままイメージファイルへ保存する。フロントエンドが終了時に呼ぶ。
+ * 戻り値: 保存できなかった数 */
+int px68k_save_disks(void)
+{
+	int drv, failed = 0;
+	for (drv=0; drv<4; drv++) {
+		if ( !FDD_NeedSave(drv) || !Save[fdd.Types[drv]] ) continue;
+		if ( Save[fdd.Types[drv]](drv) ) need_save[drv] = 0;
+		else failed++;
+	}
+	return failed;
+}
 
 int FDD_StateAction(StateMem *sm, int load, int data_only)
 {
@@ -110,6 +132,7 @@ void FDD_SetFD(int drive, char* filename, int readonly)
 	if ( SetFD[type] ) {
 		if ( SetFD[type](drive, filename) ) {
 			fdd.Types[drive]  = type;
+			need_save[drive] = 0;
 			fdd.ROnly[drive] |= readonly;
 			fdd.SetDelay[drive] = 3;
 			fdd.EMask[drive] = 0;
@@ -129,6 +152,7 @@ void FDD_EjectFD(int drive)
 		Eject[type](drive);
 		if ( IOC_IntStat&2 ) IRQH_Int(1, &FDD_Int);
 	}
+	need_save[drive] = 0;
 	fdd.Types[drive] = FD_Non;
 	fdd.ROnly[drive] = 0;
 	fdd.EMask[drive] = 0;
@@ -168,6 +192,7 @@ void FDD_SetBlink(int drive, int blink)
 void FDD_Init(void)
 {
 	memset(&fdd,0 , sizeof(FDDINFO));
+	memset(need_save, 0, sizeof(need_save));
 	fdd.Access = -1;
 	D88_Init();
 	XDF_Init();
@@ -237,7 +262,9 @@ int FDD_WriteID(int drv, int trk, uint8_t* buf, int num)
 	if ( WriteID[type] )
 	{
 		FDD_DirtyMask |= (1 << drv);
-		return WriteID[type](drv, trk, buf, num);
+		if ( !WriteID[type](drv, trk, buf, num) ) return 0;
+		need_save[drv] = 1;
+		return 1;
 	}
 	return 0;
 }
@@ -279,7 +306,9 @@ int FDD_Write(int drv, FDCID* id, uint8_t* buf, int del)
 		FDD_IsReading = 1;
 		FDD_AccessDrive = drv;
 		FDD_DirtyMask |= (1 << drv);
-		return Write[type](drv, id, buf, del);
+		if ( !Write[type](drv, id, buf, del) ) return 0;
+		need_save[drv] = 1;
+		return 1;
 	}
 	return 0;
 }

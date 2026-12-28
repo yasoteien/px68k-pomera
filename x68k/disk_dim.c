@@ -2,6 +2,7 @@
 #include "../libretro/dosio.h"
 #include "fdc.h"
 #include "fdd.h"
+#include "fdsave.h"
 #include "disk_dim.h"
 
 /*
@@ -104,44 +105,45 @@ dim_set_error:
 	return 0;
 }
 
-int DIM_Eject(int drv)
+int DIM_Save(int drv)
 {
-	void *fp;
+	FDSAVE *s;
 	DIM_HEADER* dh;
 	unsigned int i, len;
 	uint8_t* p;
+	size_t total = sizeof(DIM_HEADER);
+
+	if ( !DIMImg[drv] ) return 0;
+	dh = (DIM_HEADER*)DIMImg[drv];
+	len = SctLength[dh->type];
+	p = DIMImg[drv]+sizeof(DIM_HEADER);
+	s = FDSave_Begin(DIMFile[drv]);
+	FDSave_Write(s, DIMImg[drv], sizeof(DIM_HEADER));
+	for (i=0; i<170; i++) {
+		if ( dh->trkflag[i] ) {
+			FDSave_Write(s, p, len);
+			total += len;
+		}
+		p += len;
+	}
+	return FDSave_End(s, total);
+}
+
+
+int DIM_Eject(int drv)
+{
+	int ret = 1;
 
 	if ( !DIMImg[drv] )
    {
 		memset(DIMFile[drv], 0, MAX_PATH);
 		return 0;
 	}
-	dh = (DIM_HEADER*)DIMImg[drv];
-	len = SctLength[dh->type];
-	p = DIMImg[drv]+sizeof(DIM_HEADER);
-	if ( !FDD_IsReadOnly(drv) ) {
-		fp = file_open(DIMFile[drv]);
-		if ( !fp ) goto dim_eject_error;
-		file_seek(fp, 0, FSEEK_SET);
-		if ( file_lwrite(fp, DIMImg[drv], sizeof(DIM_HEADER))!=sizeof(DIM_HEADER) ) goto dim_eject_error;
-		for (i=0; i<170; i++) {
-			if ( dh->trkflag[i] ) {
-				if ( file_lwrite(fp, p, len)!=len ) goto dim_eject_error;
-			}
-			p += len;
-		}
-		file_close(fp);
-	}
+	if ( FDD_NeedSave(drv) ) ret = DIM_Save(drv);
 	free(DIMImg[drv]);
 	DIMImg[drv] = 0;
 	memset(DIMFile[drv], 0, MAX_PATH);
-	return 1;
-
-dim_eject_error:
-	free(DIMImg[drv]);
-	DIMImg[drv] = 0;
-	memset(DIMFile[drv], 0, MAX_PATH);
-	return 0;
+	return ret;
 }
 
 

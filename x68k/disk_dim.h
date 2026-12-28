@@ -7,6 +7,7 @@ void DIM_Init(void);
 void DIM_Cleanup(void);
 int DIM_SetFD(int drive, char* filename);
 int DIM_Eject(int drive);
+int DIM_Save(int drive);
 int DIM_Seek(int drv, int trk, FDCID* id);
 int DIM_ReadID(int drv, FDCID* id);
 int DIM_WriteID(int drv, int trk, uint8_t* buf, int num);

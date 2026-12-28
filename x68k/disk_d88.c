@@ -2,6 +2,7 @@
 #include "../libretro/dosio.h"
 #include "fdc.h"
 #include "fdd.h"
+#include "fdsave.h"
 #include "disk_d88.h"
 
 /* •ª•Ø•ø°º…Ù (16 Bytes) */
@@ -28,6 +29,7 @@ static D88_SECTINFO* D88Trks[4][164];
 static char          D88File[4][MAX_PATH];
 static D88_SECTINFO* D88Cur[4] = {0, 0, 0, 0};
 static D88_SECTINFO* D88Top[4] = {0, 0, 0, 0};
+static size_t        D88Size[4]; /* ÂÖÉ„ÅÆ„Éï„Ç°„Ç§„É´„ÅÆ‰∏≠„ÅÆ„ÄÅ„Åì„ÅÆ„Éá„Ç£„Çπ„ÇØ„ÅÆÈï∑„Åï */
 
 void D88_Init(void)
 {
@@ -65,6 +67,7 @@ int D88_SetFD(int drv, char* filename)
 	file_seek(fp, 0, FSEEK_SET);
 	if ( file_lread(fp, &D88Head[drv], sizeof(D88_HEADER))!=sizeof(D88_HEADER) ) goto d88_set_error;
 
+	D88Size[drv] = D88Head[drv].fd_size;
 	if ( D88Head[drv].protect )
 		FDD_SetReadOnly(drv);
 
@@ -103,43 +106,44 @@ d88_set_error:
 }
 
 
+int D88_Save(int drv)
+{
+	int trk, pos = sizeof(D88_HEADER), ret;
+	FDSAVE *s;
+
+	if ( !D88File[drv][0] ) return 0;
+	for (trk=0; trk<164; trk++)
+	{
+		D88_SECTINFO *si = D88Trks[drv][trk];
+		D88Head[drv].trackp[trk] = si ? pos : 0;
+		while ( si ) {
+			pos += (sizeof(D88_SECTOR)+si->sect.size);
+			si = si->next;
+		}
+	}
+	D88Head[drv].fd_size = pos;
+	s = FDSave_Begin(D88File[drv]);
+	FDSave_Write(s, &D88Head[drv], sizeof(D88_HEADER));
+	for (trk=0; trk<164; trk++) {
+		D88_SECTINFO *si = D88Trks[drv][trk];
+		while ( si ) {
+			FDSave_Write(s, &si->sect, sizeof(D88_SECTOR)+si->sect.size);
+			si = si->next;
+		}
+	}
+	ret = FDSave_End(s, D88Size[drv]);
+	if ( ret ) D88Size[drv] = pos;
+	return ret;
+}
+
+
 int D88_Eject(int drv)
 {
-	int trk, pos;
-	void *fp;
+	int trk, ret = 1;
 
 	if ( !D88File[drv][0] ) return 0;
 
-	if ( !FDD_IsReadOnly(drv) )
-   {
-      if ((fp = file_open(D88File[drv])))
-      {
-         pos = sizeof(D88_HEADER);
-         for (trk=0; trk<164; trk++)
-         {
-            D88_SECTINFO *si = D88Trks[drv][trk];
-            if ( si )
-               D88Head[drv].trackp[trk] = pos;
-            else
-               D88Head[drv].trackp[trk] = 0;
-            while ( si ) {
-               pos += (sizeof(D88_SECTOR)+si->sect.size);
-               si = si->next;
-            }
-         }
-         D88Head[drv].fd_size = pos;
-         file_lwrite(fp, &D88Head[drv], sizeof(D88_HEADER));
-         for (trk=0; trk<164; trk++) {
-            D88_SECTINFO *si = D88Trks[drv][trk];
-            while ( si ) {
-               file_lwrite(fp, &si->sect, sizeof(D88_SECTOR)+si->sect.size);
-               si = si->next;
-            }
-            D88Trks[drv][trk] = 0;
-         }
-         file_close(fp);
-      }
-   }
+	if ( FDD_NeedSave(drv) ) ret = D88_Save(drv);
 
 	for (trk=0; trk<164; trk++)
    {
@@ -153,8 +157,9 @@ int D88_Eject(int drv)
    }
 	memset(&D88Head[drv], 0, sizeof(D88_HEADER));
 	memset(D88File[drv], 0, MAX_PATH);
+	D88Cur[drv] = D88Top[drv] = 0;
 
-	return 1;
+	return ret;
 }
 
 int D88_Seek(int drv, int trk, FDCID* id)
