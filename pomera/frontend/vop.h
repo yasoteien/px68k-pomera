@@ -1,5 +1,6 @@
 /*
- * vop.h: Rockchip の表示コントローラ VOP の plane-0 に RGB565 のフレームを直接出力し、拡大も VOP に任せる（GPU を使わない）。
+ * vop.h: Rockchip の表示コントローラ VOP の plane-0 に RGB565 のフレームを直接出力する（GPU を使わない）。
+ * 拡大は、CPU で済ませた物を等倍で出す（既定）か、VOP の補間に任せる（smooth）。
  *
  * DRM のファイルディスクリプタは SDL（KMSDRM）が開いた物を借りる。絵のメモリは VOP が直接読む連続メモリで、
  * CPU のキャッシュが効かない。書き込みは速いが、読み返しは遅い。
@@ -24,10 +25,10 @@
 #define VOP_LOG(...) fprintf(stderr, __VA_ARGS__)
 #endif
 #define VOP_NBUF 6      /* 待ち行列 4 枚 + 切り替え待ち 1 枚 + 表示中 1 枚 */
-#define VOP_SIZE 1024   /* コアの画面の最大（1024×1024）。毎回この大きさで確保し、使う範囲だけを拡大する */
+#define VOP_SIZE 1024   /* コアの画面の最大（1024×1024）。smooth ではこの大きさで確保し、使う範囲だけを拡大する */
 
 static struct {
-   int fd, pipe, pending, shown;
+   int fd, pipe, pending, shown, smooth;
    unsigned dw, dh; /* 画面に出す大きさ（4:3） */
    uint32_t crtc, conn, plane, blob;
    uint32_t handle[VOP_NBUF], fb[VOP_NBUF], pitch; uint64_t size;
@@ -53,6 +54,7 @@ static uint32_t vop_prop(uint32_t obj, uint32_t type, const char *name, uint64_t
 /* VOP の拡大は 8 倍まで。それより小さい絵（画面モードを変える途中に一瞬出る）は出せない */
 static int vop_can_show(unsigned w, unsigned h)
 {
+   if (!vop.smooth) return w && h && w <= VOP_SIZE && h <= VOP_SIZE; /* CPU で拡大するので、下限は無い */
    return w * 8 >= vop.dw && h * 8 >= vop.dh && w <= VOP_SIZE && h <= VOP_SIZE;
 }
 
@@ -167,11 +169,11 @@ static void vop_free(void)
 }
 
 /* 使えれば 1。使えない時は、確保した物を返して 0（呼び出し側は SDL の描画を使う） */
-static int vop_open(int fd)
+static int vop_open(int fd, int smooth)
 {
    const char *why = "driver";
    if (getenv("X68VOPFAIL")) { vop.fail_after = atol(getenv("X68VOPFAIL")); if (vop.fail_after == 0) { VOP_LOG("vop: 使用しません（X68VOPFAIL=0）\n"); return 0; } }
-   vop.fd = fd;
+   vop.fd = fd; vop.smooth = smooth;
    /* 拡大できる事を確かめてあるのは Rockchip の VOP だけ */
    drmVersion *ver = drmGetVersion(fd);
    int rk = ver && ver->name && !strcmp(ver->name, "rockchip");
@@ -218,12 +220,13 @@ static int vop_open(int fd)
    ok = ok && (vop.n_crtc = vop_prop(vop.conn, DRM_MODE_OBJECT_CONNECTOR, "CRTC_ID", NULL));
    if (!ok) goto fail;
 
+   uint32_t bw = smooth ? VOP_SIZE : vop.dw, bh = smooth ? VOP_SIZE : vop.dh;
    for (int i = 0; i < VOP_NBUF; i++) {
-      struct drm_mode_create_dumb c = { .width = VOP_SIZE, .height = VOP_SIZE, .bpp = 16 };
+      struct drm_mode_create_dumb c = { .width = bw, .height = bh, .bpp = 16 };
       why = "create dumb"; if (drmIoctl(fd, DRM_IOCTL_MODE_CREATE_DUMB, &c)) goto fail;
       vop.handle[i] = c.handle; vop.pitch = c.pitch; vop.size = c.size;
       uint32_t hs[4] = { c.handle }, ps[4] = { c.pitch }, os[4] = { 0 };
-      why = "addfb"; if (drmModeAddFB2(fd, VOP_SIZE, VOP_SIZE, DRM_FORMAT_RGB565, hs, ps, os, &vop.fb[i], 0)) goto fail;
+      why = "addfb"; if (drmModeAddFB2(fd, bw, bh, DRM_FORMAT_RGB565, hs, ps, os, &vop.fb[i], 0)) goto fail;
       struct drm_mode_map_dumb m = { .handle = c.handle };
       why = "map"; if (drmIoctl(fd, DRM_IOCTL_MODE_MAP_DUMB, &m)) goto fail;
       void *p = mmap(NULL, c.size, PROT_READ | PROT_WRITE, MAP_SHARED, fd, m.offset);
@@ -231,9 +234,9 @@ static int vop_open(int fd)
       vop.map[i] = p; memset(p, 0, c.size);
    }
    why = "test commit";
-   int ret = vop_commit(0, 768, 512, &vop.base, DRM_MODE_ATOMIC_TEST_ONLY);
+   int ret = vop_commit(0, smooth ? 768 : bw, smooth ? 512 : bh, &vop.base, DRM_MODE_ATOMIC_TEST_ONLY);
    if (ret) { errno = -ret; goto fail; }
-   VOP_LOG("vop: crtc=%u plane=%u %ux%u buffers=%d\n", vop.crtc, vop.plane, vop.base.hdisplay, vop.base.vdisplay, VOP_NBUF);
+   VOP_LOG("vop: crtc=%u plane=%u %ux%u buffers=%d scale=%s\n", vop.crtc, vop.plane, vop.base.hdisplay, vop.base.vdisplay, VOP_NBUF, smooth ? "smooth" : "nearest");
    return 1;
 fail:
    VOP_LOG("vop: 使用できないため SDL2 で描画します（%s: %s）\n", why, strerror(errno));
