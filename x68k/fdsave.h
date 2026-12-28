@@ -19,5 +19,9 @@ void FDSave_Write(FDSAVE *s, const void *data, size_t length);
 /* keep_from: 元のファイルのこの位置から後ろを、そのまま引き継ぐ（イメージの後ろに続くデータを消さないため）。
  * 保存できたら 1、できなければ理由をログに出して 0（元のファイルはそのまま） */
 int FDSave_End(FDSAVE *s, size_t keep_from);
+/* 最後の保存の失敗が、書き込み禁止（ファイル・ディレクトリの権限）によるものか */
+int FDSave_Denied(void);
+/* ディスクを入れたときに呼ぶ。書き込み禁止で保存できないイメージなら、その旨をログに出す */
+void FDSave_Check(const char *filename);
 
 #endif

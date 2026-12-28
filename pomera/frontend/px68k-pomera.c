@@ -805,6 +805,14 @@ static void *core_thread(void *p)
    return NULL;
 }
 
+/* 書き換えられた FD イメージを保存する。もう終わる所なので、保存の途中で 2 度目のシグナル（Ctrl+C の連打など）を受けても止まらないようにする */
+static void save_disks(void)
+{
+   signal(SIGTERM, SIG_IGN); signal(SIGINT, SIG_IGN); signal(SIGHUP, SIG_IGN);
+   if (core_save_disks) core_save_disks();
+   signal(SIGTERM, SIG_DFL); signal(SIGINT, SIG_DFL); signal(SIGHUP, SIG_DFL);
+}
+
 /* --sync-display: 液晶のリフレッシュレートを X68000 側（コアが通知する FPS）に合わせる。
  * VOP が作れるピクセルクロックは離散的なので、クロックは既定のままで垂直総ライン数（足りなければ水平総ドット数も）を変える */
 #include <SDL2/SDL_syswm.h>
@@ -1019,7 +1027,7 @@ static int run_threaded(long nframes, double fps, double *tcore, double *tpres)
       presented++;
    }
    pthread_join(th, NULL);
-   if (core_save_disks) core_save_disks();
+   save_disks();
    double pcpu = process_cpu_ms() - pc0, rcpu = thread_cpu_ms() - rc0;
    double wall = (now_ms() - t0) / 1e3; long done = core_frames;
    double guest = guest_acc_ms / 1000;
@@ -1267,7 +1275,7 @@ int main(int argc, char **argv)
          }
       }
    }
-   if (core_save_disks) core_save_disks();
+   save_disks();
    double wall = (now_ms() - t0) / 1e3;
    double guest = guest_acc_ms / 1000;
    long allf = done; if (done > STATN) done = STATN; if (done < 1) done = 1;

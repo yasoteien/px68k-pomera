@@ -50,6 +50,8 @@ void D88_Cleanup(void)
 }
 
 
+static void D88_Discard(int drv);
+
 int D88_SetFD(int drv, char* filename)
 {
 	int trk, sct;
@@ -101,6 +103,7 @@ int D88_SetFD(int drv, char* filename)
 
 d88_set_error:
 	file_close(fp);
+	D88_Discard(drv); /* 途中まで読んだ内容で、後から保存しないようにする */
 	FDD_SetReadOnly(drv);
 	return 0;
 }
@@ -139,11 +142,19 @@ int D88_Save(int drv)
 
 int D88_Eject(int drv)
 {
-	int trk, ret = 1;
+	int ret = 1;
 
 	if ( !D88File[drv][0] ) return 0;
 
 	if ( FDD_NeedSave(drv) ) ret = D88_Save(drv);
+	D88_Discard(drv);
+	return ret;
+}
+
+
+static void D88_Discard(int drv)
+{
+	int trk;
 
 	for (trk=0; trk<164; trk++)
    {
@@ -158,8 +169,6 @@ int D88_Eject(int drv)
 	memset(&D88Head[drv], 0, sizeof(D88_HEADER));
 	memset(D88File[drv], 0, MAX_PATH);
 	D88Cur[drv] = D88Top[drv] = 0;
-
-	return ret;
 }
 
 int D88_Seek(int drv, int trk, FDCID* id)
@@ -213,6 +222,7 @@ int D88_ReadID(int drv, FDCID* id)
 int D88_WriteID(int drv, int trk, uint8_t* buf, int num)
 {
 	int i;
+	D88_SECTINFO *oldsi = NULL; /* ループの中で宣言すると毎回 NULL に戻り、2 番目以降のセクタがつながらない */
 	uint8_t c = buf[num<<2];
 	if ( (drv<0)||(drv>3) ) return 0;
 	if ( (trk<0)||(trk>163) ) return 0;
@@ -227,7 +237,7 @@ int D88_WriteID(int drv, int trk, uint8_t* buf, int num)
 	}
 	for (i=0; i<num; i++, buf+=4) {
 		int size = 128<<buf[3];
-		D88_SECTINFO *si = (D88_SECTINFO*)malloc(sizeof(D88_SECTINFO)+size), *oldsi = NULL;
+		D88_SECTINFO *si = (D88_SECTINFO*)malloc(sizeof(D88_SECTINFO)+size);
 		if ( !si ) goto d88_writeid_error;
 		if ( i ) {
 			if (oldsi) oldsi->next = si;

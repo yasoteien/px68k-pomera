@@ -14,6 +14,7 @@
 #include "disk_d88.h"
 #include "disk_xdf.h"
 #include "disk_dim.h"
+#include "fdsave.h"
 
 typedef struct {
 	int SetDelay[4];
@@ -53,6 +54,16 @@ static int need_save[4];
 int FDD_NeedSave(int drv)
 {
 	return (drv>=0)&&(drv<4)&&need_save[drv]&&!fdd.ROnly[drv];
+}
+
+/* メニューでの取り出し・入れ替えの前に呼び、書き換えた内容を保存する。空き容量不足などで保存できなければ 0（内容を失わないよう、取り出さない）。
+ * 書き込み禁止で保存できないときは、入れたときに知らせてあるので、そのまま取り出せるように 1 を返す */
+int FDD_PrepareEject(int drv)
+{
+	if ( !FDD_NeedSave(drv) || !Save[fdd.Types[drv]] ) return 1;
+	if ( !Save[fdd.Types[drv]](drv) && !FDSave_Denied() ) return 0;
+	need_save[drv] = 0;
+	return 1;
 }
 
 /* 書き換えたディスクを、入れたままイメージファイルへ保存する。フロントエンドが終了時に呼ぶ。
@@ -133,6 +144,7 @@ void FDD_SetFD(int drive, char* filename, int readonly)
 		if ( SetFD[type](drive, filename) ) {
 			fdd.Types[drive]  = type;
 			need_save[drive] = 0;
+			FDSave_Check(filename);
 			fdd.ROnly[drive] |= readonly;
 			fdd.SetDelay[drive] = 3;
 			fdd.EMask[drive] = 0;

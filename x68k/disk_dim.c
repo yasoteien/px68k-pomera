@@ -77,6 +77,8 @@ int DIM_SetFD(int drv, char* filename)
 	memset(DIMImg[drv], 0xe5, 1024*9*170+sizeof(DIM_HEADER));
 	if (!(fp = file_open(DIMFile[drv])))
 	{
+		free(DIMImg[drv]);
+		DIMImg[drv] = 0;
 		memset(DIMFile[drv], 0, MAX_PATH);
 		FDD_SetReadOnly(drv);
 		return 0;
@@ -101,6 +103,9 @@ int DIM_SetFD(int drv, char* filename)
 
 dim_set_error:
 	file_close(fp);
+	free(DIMImg[drv]);
+	DIMImg[drv] = 0;
+	memset(DIMFile[drv], 0, MAX_PATH);
 	FDD_SetReadOnly(drv);
 	return 0;
 }

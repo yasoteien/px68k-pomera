@@ -24,6 +24,24 @@ struct FDSAVE {
 	char tmp[PATH_MAX + 16];
 };
 
+static int denied;
+
+int FDSave_Denied(void) { return denied; }
+
+void FDSave_Check(const char *filename)
+{
+	char path[PATH_MAX], msg[PATH_MAX + 128], *slash;
+
+	if (!realpath(filename, path)) return;
+	if (!access(path, W_OK)) {
+		slash = strrchr(path, '/');
+		*slash = '\0';
+		if (!access(path[0] ? path : "/", W_OK | X_OK)) return;
+	}
+	snprintf(msg, sizeof msg, "FD イメージまたはそのディレクトリが書き込み禁止のため、FD に書き込んだ内容は保存されません: %s\n", filename);
+	px68k_log_warn(msg);
+}
+
 static int write_all(int fd, const void *data, size_t length)
 {
 	const char *p = data;
@@ -49,8 +67,9 @@ FDSAVE *FDSave_Begin(const char *filename)
 	if (stat(s->path, &st) || access(s->path, W_OK)) { s->err = errno; return s; }
 	if (!S_ISREG(st.st_mode)) { s->err = EINVAL; return s; }
 	slash = strrchr(s->path, '/');
-	snprintf(s->tmp, sizeof s->tmp, "%.*s/.x68fd-XXXXXX", (int)(slash - s->path), s->path);
-	s->fd = mkstemp(s->tmp);
+	snprintf(s->tmp, sizeof s->tmp, "%.*s/.%s.x68tmp", (int)(slash - s->path), s->path, slash + 1);
+	unlink(s->tmp); /* 前に保存の途中で止まったときの残り */
+	s->fd = open(s->tmp, O_WRONLY | O_CREAT | O_EXCL | O_CLOEXEC, 0600);
 	if (s->fd < 0) { s->err = errno; s->tmp[0] = '\0'; return s; }
 	if (fchown(s->fd, st.st_uid, st.st_gid)) { /* 所有者が違う時は変えられない。権限だけをそろえる */ }
 	if (fchmod(s->fd, st.st_mode & 07777)) s->err = errno;
@@ -85,6 +104,7 @@ int FDSave_End(FDSAVE *s, size_t keep_from)
 	if (s->fd >= 0 && close(s->fd) && !s->err) s->err = errno;
 	if (!s->err && rename(s->tmp, s->path)) s->err = errno;
 	ok = !s->err;
+	denied = s->err == EACCES || s->err == EPERM || s->err == EROFS;
 	if (ok) { /* 名前の変更も記録させる */
 		char *slash = strrchr(s->path, '/');
 		*slash = '\0';
@@ -107,6 +127,9 @@ int FDSave_End(FDSAVE *s, size_t keep_from)
 #include "fdsave.h"
 
 struct FDSAVE { void *fp; int err; };
+
+int FDSave_Denied(void) { return 1; }
+void FDSave_Check(const char *filename) { (void)filename; }
 
 FDSAVE *FDSave_Begin(const char *filename)
 {

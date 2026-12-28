@@ -43,6 +43,8 @@ int XDF_SetFD(int drv, char* filename)
 	fp = file_open(XDFFile[drv]);
 	if ( !fp )
    {
+		free(XDFImg[drv]);
+		XDFImg[drv] = 0;
 		memset(XDFFile[drv], 0, MAX_PATH);
 		FDD_SetReadOnly(drv);
 		return 0;

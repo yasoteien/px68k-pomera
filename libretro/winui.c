@@ -195,6 +195,7 @@ static void menu_create_flist(int v)
 	{
 		if (drv < 2)
 		{
+			if (!FDD_PrepareEject(drv)) return; /* not saved (e.g. disk full): keep the disk in the drive */
 			FDD_EjectFD(drv);
 			Config.FDDImage[drv][0] = '\0';
 		}
@@ -335,6 +336,7 @@ static void menu_create_flist(int v)
    {
       if (drv < 2)
       {
+         if (!FDD_PrepareEject(drv)) return; /* not saved (e.g. disk full): keep the disk in the drive */
          FDD_EjectFD(drv);
          Config.FDDImage[drv][0] = '\0';
       }
@@ -783,8 +785,11 @@ int WinUI_Menu(int first)
                   strcat(tmpstr, mfl.name[y]);
                   if (drv < 2)
                   {
-                     FDD_SetFD(drv, tmpstr, 0);
-                     strcpy(Config.FDDImage[drv], tmpstr);
+                     if (FDD_PrepareEject(drv))
+                     {
+                        FDD_SetFD(drv, tmpstr, 0);
+                        strcpy(Config.FDDImage[drv], tmpstr);
+                     }
                   }
                   else
                      strcpy(Config.HDImage[drv - 2], tmpstr);

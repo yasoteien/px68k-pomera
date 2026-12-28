@@ -196,6 +196,7 @@ static int vop_open(int fd, int smooth)
    vop.pipe = pipe;
    vop.dw = vop.base.hdisplay; vop.dh = vop.dw * 3 / 4;
    if (vop.dh > vop.base.vdisplay) { vop.dh = vop.base.vdisplay; vop.dw = vop.dh * 4 / 3; }
+   if (!smooth && (vop.dw > VOP_SIZE || vop.dh > VOP_SIZE)) goto fail; /* 最近傍の拡大（scale.h）が扱える大きさまで */
    vop.old = drmModeGetCrtc(fd, vop.crtc);
 
    why = "atomic";
