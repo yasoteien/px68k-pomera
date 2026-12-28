@@ -13,7 +13,7 @@ INC := -I../../libretro-common/include -I/usr/include/SDL2 -I/usr/include/libdrm
 
 all: px68k-pomera drmhz
 
-px68k-pomera: px68k-pomera.c
+px68k-pomera: px68k-pomera.c vop.h
 	$(CC) $(CFLAGS) $(ARCHFLAGS) $(INC) $< -o $@ $(LIBDIR) -ldl -lpthread -lSDL2 -lasound -ldrm -lm
 
 drmhz: drmhz.c

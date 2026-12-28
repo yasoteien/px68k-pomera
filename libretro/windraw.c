@@ -29,6 +29,9 @@
  * See the section on modifications to the core in pomera/MANUAL.md for details.
  */
 
+#ifdef PX68K_POMERA
+#include <time.h>
+#endif
 #include "common.h"
 
 #include "winx68k.h"
@@ -1176,5 +1179,22 @@ void WinDraw_DrawMenufile(struct menu_flist *mfl)
 
 void WinDraw_ClearMenuBuffer(void)
 {
+#ifdef PX68K_POMERA
+	/* 一気に塗るとメモリの帯域を占め、Pomera（RK3128）の液晶の読み出しが間に合わず行が乱れる。
+	 * 1 行（1600 バイト）塗るごとに、書き終わるのを待って 1 マイクロ秒空ける */
+	struct timespec a, b;
+	int y;
+
+	for (y = 0; y < 600; y++)
+	{
+		memset(menu_buffer + y * MENU_WIDTH, 0, MENU_WIDTH * 2);
+		__sync_synchronize();
+		clock_gettime(CLOCK_MONOTONIC, &a);
+		do
+			clock_gettime(CLOCK_MONOTONIC, &b);
+		while ((b.tv_sec - a.tv_sec) * 1000000000LL + (b.tv_nsec - a.tv_nsec) < 1000);
+	}
+#else
 	memset(menu_buffer, 0, 800*600*2);
+#endif
 }

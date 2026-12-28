@@ -1,7 +1,8 @@
 /*
  * px68k-pomera: Pomera DM250 で px68k-libretro（X68000 エミュレータコア）を動かすフロントエンド。
  *
- *  - 画面: SDL2（KMSDRM + GLES2 = Mali400）。液晶のリフレッシュレートを X68000 側に合わせる（--sync-display）
+ *  - 画面: コンソールでは表示コントローラ VOP にフレームを直接渡し、拡大も任せる（vop.h）。X11 や VOP が使えない時は
+ *    SDL2（GLES2 = Mali400）で描く。液晶のリフレッシュレートを X68000 側に合わせる（--sync-display）
  *  - コア実行・描画・音声・MIDI を別スレッドに分け、CPU0（USB 割り込みが集中する）以外に固定する
  *  - 音声: ALSA 直接出力（plughw）。MIDI: コア側 MIDI ボード（CZ-6BM1）の出力を ALSA rawmidi へ、
  *    ゲスト時刻に合わせて送信タイミングを調整して送信する
@@ -24,6 +25,7 @@
 #include <string.h>
 #include <stdarg.h>
 #include <time.h>
+#include <math.h>
 #include <SDL2/SDL.h>
 #include "libretro.h"
 #include <pthread.h>
@@ -51,6 +53,9 @@ static volatile int shutdown_req = 0; /* X68000 のソフトが電源を切っ�
 static int opt_sync_display = 0; /* 液晶のリフレッシュレートを X68000 の画面に合わせる */
 static double opt_seconds = 60.0;
 static int opt_pin = 0; /* --pin: コア実行=CPU3、描画=CPU2、音声=CPU1 に固定（CPU0 は USB の割り込み） */
+static const char *opt_video = "auto"; /* --video: auto（VOP が使えれば VOP）・sdl */
+static int vop_on; /* VOP へ直接出している */
+static const char *opt_pattern = NULL; /* --pattern: コアの代わりに模様を流す（画面の出力の計測用） */
 static const char *opt_ppm = NULL; /* --ppm で最後の画面を書き出す */
 
 static const void *last_fb; static unsigned last_w, last_h; static size_t last_pitch;
@@ -60,6 +65,8 @@ static retro_frame_time_callback_t ft_cb; static retro_usec_t ft_ref;
 /* コアが SET_SYSTEM_AV_INFO で通知する現在のフレームレート（FPS。画面モードで 61.46 / 55.46 と変わる） */
 static volatile double cur_fps; static double guest_acc_ms;
 
+static double thread_cpu_ms(void) { struct timespec t; clock_gettime(CLOCK_THREAD_CPUTIME_ID, &t); return t.tv_sec * 1e3 + t.tv_nsec / 1e6; }
+static double process_cpu_ms(void) { struct timespec t; clock_gettime(CLOCK_PROCESS_CPUTIME_ID, &t); return t.tv_sec * 1e3 + t.tv_nsec / 1e6; }
 static double now_ms(void) { struct timespec t; clock_gettime(CLOCK_MONOTONIC, &t); return t.tv_sec * 1e3 + t.tv_nsec / 1e6; }
 
 /* ログ: 計算・音声・描画のスレッドからは stderr へ直接書かない。stderr が SD カード上のファイルの時、
@@ -119,6 +126,9 @@ static void core_log(enum retro_log_level lv, const char *fmt, ...)
    va_list ap; va_start(ap, fmt); logv(fmt, ap); va_end(ap);
 }
 
+#define VOP_LOG logf_
+#include "vop.h"
+
 /* --midi DEV: コアの MIDI ボード（CZ-6BM1）の出力を ALSA rawmidi へ流す */
 #include <alsa/asoundlib.h>
 #include <pthread.h>
@@ -160,7 +170,7 @@ static void *midi_thread(void *p)
       double ts = midi_ts[r % MIDI_RING];
       uint8_t buf[256]; size_t k = 0;
       while (r != w && k < sizeof buf && midi_ts[r % MIDI_RING] == ts) buf[k++] = midi_ring[r++ % MIDI_RING];
-      /* ノンブロッキングで書き込む。出力先が詰まって 1 秒書けなければ破棄する（USB の MIDI 機器が固まっても全体を止めない） */
+      /* ノンブロッキングで書き込む。出力先が詰まって 1 秒書けなければ破棄する（USB の MIDI 機器が応答しなくなっても全体を止めない） */
       size_t o = 0; double t0w = now_ms();
       while (o < k) {
          ssize_t wr = snd_rawmidi_write(midi_out, buf + o, k - o);
@@ -260,44 +270,76 @@ static uint16_t *fb_pend, *fb_show; static unsigned pend_w, pend_h; static int p
 static long frames_dropped; /* 描画側が取得する前に上書きされたフレーム */
 /* --sync-display の時はキュー: 届いたフレームを最大 QN 枚保持し、VSync ごとに 1 枚ずつ出力する */
 #define QN 4
-static uint16_t *qbuf[QN]; static unsigned qw_[QN], qh_[QN];
+#define QB VOP_NBUF /* 絵の置き場の数。VOP では表示中と切り替え待ちの 2 枚に書かないよう、待ち行列より 2 枚多く回す */
+static uint16_t *qbuf[QB], *qsrc[QB]; static unsigned qw_[QB], qh_[QB]; static size_t qp_[QB]; /* qp_: 1 行のバイト数 */
+/* 待ち行列の 1 件ごとの、絵の置き場の番号。-1 は VOP で出せない大きさの絵で、順番だけを取る（コアの歩みは液晶に合わせたまま、
+ * 置き場は進めない。進めると、表示し続けている前の絵の置き場までコアが追いついて書いてしまう） */
+static int q_slot[QB]; static unsigned long slot_n;
 static volatile unsigned long q_w, q_r; static long q_drops, q_repeats;
 /* キューのスロットへは、前回そのスロットへコピーしてからコアが描いた行だけをコピーする（全面のコピーは 768×512 で約 2ms かかる）。
  * コアが px68k_take_drawn_lines を持たない時や、画面のサイズ・アドレスが変わった時は、全面をコピーする */
 static void (*core_take_drawn)(uint8_t *out, unsigned n);
-static uint8_t q_stale[QN][1024]; static int q_valid[QN];
+static uint8_t q_stale[QB][1024]; static int q_valid[QB];
 static const void *q_src; static unsigned q_srcw, q_srch; static size_t q_srcpitch;
 static long q_rows_copied, q_verify_bad; static int q_verify = -1; /* X68VERIFYQ=1: コピーした後にスロット全体を元と比べる（検証用） */
+static double copy_ms_sum; static long copy_n; /* 1 枚の写しにかかった CPU 時間 */
+
+/* X68VERIFY=1（検査用。遅くなるので計測では使わない）: 写す前の絵と、表示を終えた時の VOP のメモリを 16 行おきに比べる。
+ * 写し間違いと、表示中の絵への上書きを見つける */
+static int verify; static uint32_t qsum[QB]; static long verify_n, verify_bad;
+static uint32_t row_sum(const void *p, size_t pitch, unsigned w, unsigned h)
+{
+   uint32_t a = 2166136261u;
+   for (unsigned y = 0; y < h; y += 16) { const uint16_t *q = (const uint16_t *)((const uint8_t *)p + y * pitch); for (unsigned x = 0; x < w; x++) a = (a ^ q[x]) * 16777619u; }
+   return a;
+}
+static void copy_frame(uint16_t *dst, size_t dp, const void *src, size_t sp, unsigned w, unsigned h)
+{
+   double c = thread_cpu_ms();
+   for (unsigned y = 0; y < h; y++) memcpy((uint8_t *)dst + y * dp, (const uint8_t *)src + y * sp, w * 2);
+   copy_ms_sum += thread_cpu_ms() - c; copy_n++;
+}
 
 static void video_cb(const void *d, unsigned w, unsigned h, size_t pitch)
 {
    if (!d) return;
+   /* 画面モードを変える途中では、表示範囲の終わりが始まりより前になり、大きさが 0 や負（符号なしの巨大な値）になる事がある */
+   if (w > 1024) w = w >> 31 ? 0 : 1024;
+   if (h > 1024) h = h >> 31 ? 0 : 1024;
    last_fb = d; last_w = w; last_h = h; last_pitch = pitch; fb_dirty = 1;
    if (opt_threaded) {
       if (vcount++ % opt_copy_every) return; /* N フレームに 1 回だけコピーする */
-      if (opt_sync_display) {
+      int direct = vop_on;
+      if (opt_sync_display || direct) {
          /* 描いた行のフラグは、コピーしないフレームの分もすべてのスロットにためる */
-         if (d != q_src || w != q_srcw || h != q_srch || pitch != q_srcpitch || !core_take_drawn || h > 1024) {
+         if (d != q_src || w != q_srcw || h != q_srch || pitch != q_srcpitch || !core_take_drawn) {
             memset(q_valid, 0, sizeof q_valid); q_src = d; q_srcw = w; q_srch = h; q_srcpitch = pitch;
          }
-         if (core_take_drawn && h <= 1024) {
+         if (core_take_drawn) {
             uint8_t dl[1024]; core_take_drawn(dl, h);
-            for (int j = 0; j < QN; j++) for (unsigned y = 0; y < h; y++) q_stale[j][y] |= dl[y];
+            for (int j = 0; j < QB; j++) for (unsigned y = 0; y < h; y++) q_stale[j][y] |= dl[y];
          }
-         if (q_w - q_r >= QN) { q_drops++; return; } /* キューが満杯（描画が遅れている）: 破棄する */
-         int k = q_w % QN;
-         if (!qbuf[k]) qbuf[k] = malloc(1024 * 1024 * 2);
+         if (q_w - q_r >= (opt_sync_display ? QN : 1)) { if (opt_sync_display) q_drops++; else frames_dropped++; return; } /* キューが満杯（描画が遅れている）: 破棄する */
+         if (direct && !vop_can_show(w, h)) { q_slot[q_w % QB] = -1; __sync_synchronize(); q_w++; return; }
+         int k = slot_n++ % QB; uint16_t *dst; size_t dp;
+         if (direct) { dst = (uint16_t *)vop.map[k]; dp = vop.pitch; }
+         else { if (!qbuf[k]) qbuf[k] = malloc(1024 * 1024 * 2); dst = qbuf[k]; dp = w * 2; }
+         if (qsrc[k] != dst || qp_[k] != dp) q_valid[k] = 0; /* 動作中に VOP から SDL の描画へ替わった時は、コピー先が変わる */
+         qsrc[k] = dst; qp_[k] = dp;
          if (!q_valid[k] || qw_[k] != w || qh_[k] != h) {
-            for (unsigned y = 0; y < h; y++) memcpy(qbuf[k] + y * w, (const uint8_t *)d + y * pitch, w * 2);
-            q_rows_copied += h; q_valid[k] = core_take_drawn && h <= 1024;
+            copy_frame(dst, dp, d, pitch, w, h);
+            q_rows_copied += h; q_valid[k] = core_take_drawn != NULL;
          } else {
+            double c = thread_cpu_ms();
             for (unsigned y = 0; y < h; y++)
-               if (q_stale[k][y]) { memcpy(qbuf[k] + y * w, (const uint8_t *)d + y * pitch, w * 2); q_rows_copied++; }
+               if (q_stale[k][y]) { memcpy((uint8_t *)dst + y * dp, (const uint8_t *)d + y * pitch, w * 2); q_rows_copied++; }
+            copy_ms_sum += thread_cpu_ms() - c; copy_n++;
          }
          memset(q_stale[k], 0, sizeof q_stale[k]);
          if (q_verify < 0) q_verify = getenv("X68VERIFYQ") && atoi(getenv("X68VERIFYQ"));
-         if (q_verify) for (unsigned y = 0; y < h; y++) if (memcmp(qbuf[k] + y * w, (const uint8_t *)d + y * pitch, w * 2)) q_verify_bad++;
-         qw_[k] = w; qh_[k] = h; __sync_synchronize(); q_w++;
+         if (q_verify) for (unsigned y = 0; y < h; y++) if (memcmp((uint8_t *)dst + y * dp, (const uint8_t *)d + y * pitch, w * 2)) q_verify_bad++;
+         if (verify) qsum[k] = row_sum(d, pitch, w, h);
+         qw_[k] = w; qh_[k] = h; q_slot[q_w % QB] = k; __sync_synchronize(); q_w++;
          return;
       }
       pthread_mutex_lock(&fb_mx);
@@ -372,12 +414,29 @@ static void audio_clean(int16_t *buf, size_t n)
       }
    }
 }
+/* 音が足りない時のつなぎ: 足りない間は最後に出した値を約 5ms かけて 0 へ下げ、音が戻ったら同じ長さで元の音量へ上げる。
+ * 音量は 1 サンプルに 1 段ずつしか動かさず、ピリオドをまたいで続けるので、ring が空になった時や下げる途中で
+ * 音が戻った時も段差ができない。have: buf の先頭から何サンプルが本物の音か（残りをここで埋める） */
+enum { FADE = 220 };
+static float fade_g[FADE + 1]; static int fade_pos; static int16_t fade_l, fade_r; /* fade_pos: 0 = 元の音量、FADE = 無音 */
+static void audio_fade(int16_t *buf, size_t have, size_t n)
+{
+   if (fade_g[0] == 0) for (int i = 0; i <= FADE; i++) fade_g[i] = 0.5f + 0.5f * cosf((float)M_PI * i / FADE);
+   if (have == n && fade_pos == 0) { fade_l = buf[n * 2 - 2]; fade_r = buf[n * 2 - 1]; return; }
+   for (size_t i = 0; i < n; i++) {
+      if (i < have) { fade_l = buf[i * 2]; fade_r = buf[i * 2 + 1]; if (fade_pos > 0) fade_pos--; }
+      else if (fade_pos < FADE) fade_pos++;
+      buf[i * 2] = (int16_t)(fade_l * fade_g[fade_pos]); buf[i * 2 + 1] = (int16_t)(fade_r * fade_g[fade_pos]);
+   }
+}
 static void pcm_write(snd_pcm_t *pcm, int16_t *buf, snd_pcm_uframes_t n)
 {
    audio_clean(buf, n);
    snd_pcm_sframes_t w = snd_pcm_writei(pcm, buf, n);
    if (w >= 0) return;
    audio_xrun++;
+   /* 装置は止まっていて、この buf の頭から鳴り始める。急に鳴らさず、0 から上げる */
+   for (size_t i = 0; i < FADE && i < n; i++) { float g = fade_g[0] == 0 ? 1.0f : fade_g[FADE - i]; buf[i * 2] = (int16_t)(buf[i * 2] * g); buf[i * 2 + 1] = (int16_t)(buf[i * 2 + 1] * g); }
    if (snd_pcm_recover(pcm, (int)w, 1) == 0 && snd_pcm_writei(pcm, buf, n) >= 0) return;
    usleep((useconds_t)(n * 1000000ULL / audio_rate));
 }
@@ -414,16 +473,10 @@ static void *audio_thread(void *p)
          /* バッファ不足: ALSA 側にまだ 1 ピリオド（period）以上残っていれば、無音を差し込まずに待つ */
          snd_pcm_sframes_t delay = 0;
          if (snd_pcm_delay(pcm, &delay) == 0 && delay > PER) { usleep(2000); continue; }
-         /* 本当に尽きる直前だけ、最後のサンプル値を保持して埋める（0 埋めよりクリックノイズが出にくい） */
+         /* 本当に尽きる直前だけ、残りを出してから 0 へなめらかに下げて埋める */
          audio_starve++;
-         /* 足りない分は、最後の値から約 5ms（220 サンプル）かけて 0 へなめらかに下げて埋める
-          * （最後の値を保ったままだと、溜めが戻った時に段差ができてクリックになるため） */
-         int16_t l = 0, r = 0;
-         for (size_t i = 0; i < PER; i++) {
-            if (i < avail) { unsigned long k = (ring_r + i) % RING_FRAMES; l = ring[k * 2]; r = ring[k * 2 + 1]; buf[i * 2] = l; buf[i * 2 + 1] = r; continue; }
-            size_t j = i - avail; float g = j < 220 ? 1.0f - (float)j / 220.0f : 0.0f;
-            buf[i * 2] = (int16_t)(l * g); buf[i * 2 + 1] = (int16_t)(r * g);
-         }
+         for (size_t i = 0; i < avail; i++) { unsigned long k = (ring_r + i) % RING_FRAMES; buf[i * 2] = ring[k * 2]; buf[i * 2 + 1] = ring[k * 2 + 1]; }
+         audio_fade(buf, avail, PER);
          __sync_synchronize(); ring_r += avail; inserted += PER - avail;
          pcm_write(pcm, buf, PER);
          continue;
@@ -432,7 +485,7 @@ static void *audio_thread(void *p)
          __sync_synchronize(); ring_r += avail - START; skipped += avail - START; avail = START;
       }
       /* たまりの調整: エミュレータの音の速さと出力先の速さはわずかに違う（液晶のリフレッシュレートが目標値と
-       * わずかに違うため、など）。そのままでは ring が少しずつ尽き、上の「最後の値で埋める」が繰り返される。
+       * わずかに違うため、など）。そのままでは ring が少しずつ尽き、上の「0 へ下げて埋める」が繰り返される。
        * ring のたまりを TARGET に保つよう、1 ピリオドで読む量を最大 ±2 フレーム（±0.4%）変える */
       long adj = adj_on ? ((long)avail - TARGET) / 512 : 0; if (adj > 2) adj = 2; if (adj < -2) adj = -2;
       size_t take = (size_t)((long)PER + adj);
@@ -455,6 +508,7 @@ static void *audio_thread(void *p)
       }
       __sync_synchronize();
       ring_r += take;
+      audio_fade(buf, PER, PER);
       pcm_write(pcm, buf, PER);
       if (now_ms() - last_rep > 5000) {
          logf_("[audio] ring=%lu starve+%ld (total %ld) inserted=%ld dropped=%ld skipped=%ld stretched=%ld squeezed=%ld xrun=%ld overflow=%ld gap_max=%.0fms\n",
@@ -593,10 +647,10 @@ static void pad_event(const SDL_Event *e)
 
 /* マウス: 描画スレッドが SDL の相対移動量を累積し、コアの poll 時に 1 フレーム分をまとめて渡す */
 static volatile int mouse_acc_x, mouse_acc_y, mouse_btn;
-static int mouse_fx, mouse_fy;
+static int mouse_fx, mouse_fy; static long mouse_events;
 static void mouse_event(const SDL_Event *e)
 {
-   if (e->type == SDL_MOUSEMOTION) { __sync_fetch_and_add(&mouse_acc_x, e->motion.xrel); __sync_fetch_and_add(&mouse_acc_y, e->motion.yrel); }
+   if (e->type == SDL_MOUSEMOTION) { mouse_events++; __sync_fetch_and_add(&mouse_acc_x, e->motion.xrel); __sync_fetch_and_add(&mouse_acc_y, e->motion.yrel); }
    else if (e->type == SDL_MOUSEBUTTONDOWN || e->type == SDL_MOUSEBUTTONUP) {
       int bit = e->button.button == SDL_BUTTON_LEFT ? 1 : e->button.button == SDL_BUTTON_RIGHT ? 2 : 0;
       if (bit) { if (e->type == SDL_MOUSEBUTTONDOWN) __sync_fetch_and_or(&mouse_btn, bit); else __sync_fetch_and_and(&mouse_btn, ~bit); }
@@ -646,6 +700,7 @@ static void write_ppm(const char *path)
 static int cmpd(const void *a, const void *b) { double x = *(const double *)a, y = *(const double *)b; return x < y ? -1 : x > y; }
 
 static void (*g_run)(void);
+static double core_cpu_ms; /* コアスレッドの CPU 時間の合計 */
 static long core_frames, late_frames; static double max_behind_ms, core_t0;
 #define STATN 65536 /* 統計に使う直近のフレーム数（これを超えたら古い分から上書き） */
 struct core_arg { long nframes; double frame_ms; double *tcore; };
@@ -721,6 +776,7 @@ static void *core_thread(void *p)
       }
       core_frames = i + 1;
    }
+   core_cpu_ms = thread_cpu_ms();
    core_done = 1;
    if (prof_on) {
       struct itimerval it = { { 0, 0 }, { 0, 0 } }; setitimer(ITIMER_PROF, &it, NULL);
@@ -741,7 +797,6 @@ static void *core_thread(void *p)
 #include <SDL2/SDL_syswm.h>
 #include <xf86drm.h>
 #include <xf86drmMode.h>
-#include <math.h>
 
 static int make_mode(const drmModeModeInfo *base, double hz, drmModeModeInfo *out)
 {
@@ -757,14 +812,33 @@ static int make_mode(const drmModeModeInfo *base, double hz, drmModeModeInfo *ou
    snprintf(m.name, sizeof m.name, "%ux%u@%.2f", m.hdisplay, m.vdisplay, hz);
    *out = m; return 1;
 }
+static SDL_Window *win; static SDL_Renderer *ren;
+/* SDL（GPU）での描画。VOP が使えない時と X11 で使う */
+static int open_renderer(void)
+{
+   ren = SDL_CreateRenderer(win, -1, SDL_RENDERER_ACCELERATED | (opt_vsync ? SDL_RENDERER_PRESENTVSYNC : 0));
+   if (!ren) { logf_("renderer: %s\n", SDL_GetError()); return 0; }
+   SDL_RendererInfo ri; SDL_GetRendererInfo(ren, &ri);
+   const unsigned char *(*glGetString)(unsigned) = SDL_GL_GetProcAddress("glGetString");
+   logf_("renderer=%s GL_RENDERER=%s vsync=%d\n", ri.name, glGetString ? (const char *)glGetString(0x1F01) : "?", opt_vsync);
+   return 1;
+}
+/* VOP への直接出力を準備する。KMS で動いていて、VOP が受け付ける時だけ 1 */
+static int open_vop(void)
+{
+   if (strcmp(opt_video, "auto")) return 0;
+   SDL_SysWMinfo wi; SDL_VERSION(&wi.version);
+   if (!SDL_GetWindowWMInfo(win, &wi) || wi.subsystem != SDL_SYSWM_KMSDRM || wi.info.kmsdrm.drm_fd < 0) return 0;
+   return vop_open(wi.info.kmsdrm.drm_fd);
+}
 static int sd_fd = -1; static uint32_t sd_crtc_id, sd_conn_id; static drmModeModeInfo sd_orig, sd_set; static int sd_orig_valid, sd_changed, sd_verify_in;
-static void sync_display(SDL_Renderer *ren, double hz)
+static void sync_display(double hz)
 {
    static int fd = -1; static uint32_t crtc_id, conn_id; static drmModeModeInfo base; static int ready;
    if (!ready) {
       ready = 1;
       SDL_SysWMinfo wi; SDL_VERSION(&wi.version);
-      if (!SDL_GetWindowWMInfo(SDL_RenderGetWindow(ren), &wi) || wi.subsystem != SDL_SYSWM_KMSDRM) { logf_("sync-display: not kmsdrm\n"); return; }
+      if (!SDL_GetWindowWMInfo(win, &wi) || wi.subsystem != SDL_SYSWM_KMSDRM) { logf_("sync-display: not kmsdrm\n"); return; }
       fd = wi.info.kmsdrm.drm_fd;
       drmModeRes *res = drmModeGetResources(fd);
       for (int i = 0; res && i < res->count_connectors; i++) {
@@ -793,7 +867,7 @@ static void sync_display(SDL_Renderer *ren, double hz)
    if (r == 0) { sd_changed = 1; sd_set = m; sd_verify_in = 5; }
    drmModeFreeCrtc(crtc);
 }
-/* 切り替えの 5 コマ後に、CRTC のモードが設定した物のままかを確かめ、違えば設定し直す */
+/* 切り替えの 5 フレーム後に、CRTC のモードが設定したもののままかを確かめ、違えば設定し直す */
 static void sync_display_verify(void)
 {
    drmModeCrtc *crtc = drmModeGetCrtc(sd_fd, sd_crtc_id);
@@ -818,12 +892,12 @@ static void sync_display_restore(void)
    sd_changed = 0;
 }
 
-static int run_threaded(long nframes, double fps, SDL_Renderer *ren, double *tcore, double *tpres)
+static int run_threaded(long nframes, double fps, double *tcore, double *tpres)
 {
    double applied_hz = 0;
-   fb_pend = calloc(1024 * 1024, 2); fb_show = calloc(1024 * 1024, 2);
    struct core_arg a = { nframes, 1000.0 / fps, tcore };
-   pthread_t th; double t0 = now_ms();
+   pthread_t th; double t0 = now_ms(), pc0 = process_cpu_ms(), rc0 = thread_cpu_ms();
+   drmModeModeInfo want; int want_mode = 0, vop_errs = 0, prev = -1; long vop_shown = 0, vop_skipped = 0, sdl_shown = 0;
    pthread_create(&th, NULL, core_thread, &a);
    pin_self(2);
    SDL_Texture *tex = NULL; int tw = 0, th_ = 0; long presented = 0;
@@ -833,19 +907,75 @@ static int run_threaded(long nframes, double fps, SDL_Renderer *ren, double *tco
       { SDL_Event z; z.type = 0; pad_event(&z); }
       input_pump();
       if (want_quit) core_done = 1;
-      /* SDL（KMSDRM）は最初の表示で元のモードを drmModeSetCrtc するので、切り替えはその後に行う */
-      if (opt_sync_display && presented > 0 && fabs(cur_fps - applied_hz) > 0.005) { applied_hz = cur_fps; sync_display(ren, applied_hz); }
+      /* SDL（KMSDRM）は最初の表示で元のモードを drmModeSetCrtc するので、SDL での切り替えはその後に行う */
+      if (opt_sync_display && (vop_on || sdl_shown > 0) && fabs(cur_fps - applied_hz) > 0.005) {
+         applied_hz = cur_fps;
+         if (!vop_on) sync_display(applied_hz);
+         else if (make_mode(&vop.base, applied_hz, &want)) want_mode = 1; /* 次の絵と同じ commit で切り替える */
+         else logf_("sync-display: %.2fHz のモードを生成できません\n", applied_hz);
+      }
+      if (vop_on) {
+         static int started;
+         unsigned long n = q_w - q_r;
+         if (n < (opt_sync_display && !started ? 2 : 1)) { /* 液晶に合わせる時は、2 枚たまってから出し始める */
+            if (!opt_sync_display || !started) { SDL_Delay(1); continue; }
+            q_repeats++; /* フレーム不足: 今の絵のまま次の垂直同期を待つ */
+            double s0 = now_ms();
+            if (vop_vblank()) SDL_Delay(1);
+            tpres[presented++ % STATN] = now_ms() - s0;
+            continue;
+         }
+         started = 1;
+         int k = q_slot[q_r % QB], ret; double s0 = now_ms();
+         if (k < 0) { /* 出せない大きさの絵は飛ばし、前の絵を残す */
+            vop_skipped++; __sync_synchronize(); q_r++;
+            if (vop_vblank()) SDL_Delay(16);
+            continue;
+         }
+         ret = vop_show(k, qw_[k], qh_[k], want_mode ? &want : NULL);
+         if (ret && want_mode && ret != -EACCES && ret != -EPERM && ret != -EIO) { /* このモードは受け付けられない: 今のモードのまま出す */
+            logf_("sync-display: %s を設定できません: %s\n", want.name, strerror(-ret));
+            want_mode = 0; ret = vop_show(k, qw_[k], qh_[k], NULL);
+         }
+         if (ret == -EACCES || ret == -EPERM) {
+            /* 仮想端末が切り替わり、画面の権利が無い。絵を捨てながら待ち、戻ったら表示モードから出し直す */
+            if (vop.shown) logf_("vop: 画面の制御権がないため待機します\n");
+            vop.shown = 0; applied_hz = 0; vop_errs = 0;
+            __sync_synchronize(); q_r++;
+            SDL_Delay(16);
+            continue;
+         }
+         __sync_synchronize(); q_r++; /* 失敗した絵も捨てる（同じ絵を繰り返し試さない） */
+         if (ret == 0) {
+            if (want_mode) logf_("sync-display: %s (v=%u h=%u) -> 0\n", want.name, want.vtotal, want.htotal);
+            want_mode = 0; vop_shown++;
+            ret = vop_wait(2000);
+         }
+         if (ret == 0 && verify && prev >= 0) { /* 1 つ前の絵の表示が、いま終わった */
+            verify_n++;
+            if (row_sum(qsrc[prev], qp_[prev], qw_[prev], qh_[prev]) != qsum[prev]) verify_bad++;
+         }
+         prev = ret == 0 ? k : -1;
+         if (ret == 0) { vop_errs = 0; tpres[presented++ % STATN] = now_ms() - s0; continue; }
+         logf_("vop: 表示に失敗しました: %s\n", strerror(-ret));
+         if (++vop_errs < 3) { SDL_Delay(16); continue; }
+         /* 続けて失敗した: SDL の描画へ切り替える。たまっている絵は VOP のメモリから読めるので、そのまま使う */
+         logf_("vop: SDL2 での描画に切り替えます\n");
+         vop_restore(); vop_on = 0; applied_hz = 0;
+         if (!open_renderer()) core_done = 1;
+         continue;
+      }
       unsigned w = 0, h = 0; int got = 0;
       if (opt_sync_display) {
-         static int started; static uint16_t *src;
+         static int started; static uint16_t *src; size_t sp = 0;
          unsigned long n = q_w - q_r;
          if (!started) { if (n < 2) { SDL_Delay(1); continue; } started = 1; } /* 2 枚たまってから出し始める */
-         if (n > 0) { int k = q_r % QN; src = qbuf[k]; w = qw_[k]; h = qh_[k]; got = 1; }
+         if (n > 0) { int k = q_slot[q_r % QB]; if (k < 0) q_r++; else { src = qsrc[k]; sp = qp_[k]; w = qw_[k]; h = qh_[k]; got = 1; } } /* -1 は、VOP から替わった時に残っていた分 */
          else q_repeats++; /* フレーム不足: 前フレームを再描画する */
          double s0 = now_ms();
          if (got) {
             if ((int)w != tw || (int)h != th_) { if (tex) SDL_DestroyTexture(tex); tex = SDL_CreateTexture(ren, SDL_PIXELFORMAT_RGB565, SDL_TEXTUREACCESS_STREAMING, w, h); tw = w; th_ = h; }
-            SDL_UpdateTexture(tex, NULL, src, (int)w * 2);
+            SDL_UpdateTexture(tex, NULL, src, (int)sp);
             __sync_synchronize(); q_r++;
          }
          int ow, oh; SDL_GetRendererOutputSize(ren, &ow, &oh);
@@ -853,7 +983,7 @@ static int run_threaded(long nframes, double fps, SDL_Renderer *ren, double *tco
          SDL_Rect dst = { (ow - dw) / 2, (oh - dh) / 2, dw, dh };
          SDL_RenderClear(ren); if (tex) SDL_RenderCopy(ren, tex, NULL, &dst); SDL_RenderPresent(ren); /* VSync で液晶の更新を待つ */
          tpres[presented % STATN] = now_ms() - s0;
-         presented++;
+         presented++; sdl_shown++;
          if (sd_verify_in > 0 && --sd_verify_in == 0) sync_display_verify();
          continue;
       }
@@ -876,6 +1006,7 @@ static int run_threaded(long nframes, double fps, SDL_Renderer *ren, double *tco
       presented++;
    }
    pthread_join(th, NULL);
+   double pcpu = process_cpu_ms() - pc0, rcpu = thread_cpu_ms() - rc0;
    double wall = (now_ms() - t0) / 1e3; long done = core_frames;
    double guest = guest_acc_ms / 1000;
    long np = presented < STATN ? presented : STATN; if (np < 1) np = 1;
@@ -889,13 +1020,87 @@ static int run_threaded(long nframes, double fps, SDL_Renderer *ren, double *tco
           sc / done, tcore[done / 2], tcore[done * 9 / 10], tcore[done * 99 / 100], tcore[done - 1],
           sp / np, tpres[np / 2], tpres[np * 9 / 10], tpres[np - 1], 1000.0 / cur_fps);
    if (opt_sync_display) printf("queue rows_copied=%ld verify_bad=%ld repeats=%ld drops=%ld\n", q_rows_copied, q_verify_bad, q_repeats, q_drops);
+   { long nf = core_frames > 0 ? core_frames : 1;
+     printf("video=%s cpu_ms/frame process=%.2f core=%.2f (copy=%.2f) render=%.2f | repeats=%ld drops=%ld vop_shown=%ld missed=%ld skipped=%ld mouse=%ld\n",
+            vop_on ? "vop" : "sdl", pcpu / nf, core_cpu_ms / nf, copy_n ? copy_ms_sum / copy_n : 0, rcpu / nf, q_repeats, q_drops, vop_shown, vop.missed, vop_skipped, mouse_events); }
+   if (verify) printf("verify: %ld フレーム中、不一致 %ld\n", verify_n, verify_bad);
    write_ppm(opt_ppm);
+   if (vop_on) vop_restore();
    sync_display_restore();
    SDL_Quit();
    return 0;
 }
 
+/* --pattern WxH@fps[:still|:switch|:odd]: コアの代わりに模様を流す。画面の出力だけを同じ道で測るための口。
+ * 模様は先に作っておき、読む位置をずらして動かすので、作る側の負荷はほぼ無い */
+static uint16_t *pat; static unsigned pat_w, pat_h; static int pat_still, pat_switch, pat_odd;
+#define PAT_STRIDE (1024 + 64)
+static void pattern_run(void)
+{
+   static unsigned n;
+   if (pat_switch && n % 150 == 0) { /* 画面モードの切り替わり: 解像度とリフレッシュレートを交互に変える */
+      int b = n / 150 & 1; pat_w = b ? 256 : 768; pat_h = b ? 240 : 512; cur_fps = b ? 61.46 : 55.46;
+   }
+   static unsigned m;
+   if (pat_odd && ++m % 20 < 4) { /* 画面モードを変える途中の、出せない大きさの絵を 20 枚に 4 枚続けて混ぜる */
+      static const unsigned odd[][2] = { { 768, 0 }, { 768, (unsigned)-40 }, { 0, 512 }, { 96, 74 }, { 768, 74 }, { 1000, 512 }, { 1024, 1023 }, { 1024, 2046 } };
+      const unsigned *o = odd[(m / 20 + m) % 8]; video_cb(pat, o[0], o[1], PAT_STRIDE * 2); return;
+   }
+   video_cb(pat + (pat_still ? 0 : n++ % 64), pat_w, pat_h, PAT_STRIDE * 2);
+}
+static int pattern_open(const char *spec)
+{
+   double fps = 55.46; char tail[16] = "";
+   if (sscanf(spec, "%ux%u@%lf:%15s", &pat_w, &pat_h, &fps, tail) < 2 || !pat_w || !pat_h || pat_w > 1024 || pat_h > 1024 || fps < 20) return 0;
+   pat_still = !strcmp(tail, "still"); pat_switch = !strcmp(tail, "switch"); pat_odd = !strcmp(tail, "odd"); cur_fps = fps;
+   pat = malloc(PAT_STRIDE * 1024 * 2);
+   for (unsigned y = 0; y < 1024; y++) for (unsigned x = 0; x < PAT_STRIDE; x++) {
+      uint16_t c;
+      if (y < pat_h / 4) c = (x * 31 / pat_w & 31) << 11 | (y * 252 / pat_h & 63) << 5 | (x / 16 + y / 16) % 2 * 31; /* 階調と市松 */
+      else if (y < pat_h / 2) c = (x / (1 + (y - pat_h / 4) / 16)) & 1 ? 0xffff : 0; /* 縦の細い線（幅 1, 2, 3... 画素） */
+      else if (y < pat_h * 3 / 4) c = y & 1 ? 0xffff : 0; /* 1 行おきの横線 */
+      else c = (x % 64 == 0 || y % 32 == 0) ? 0xffff : (uint16_t)(0x1f << (x / 64 % 3 * 5)); /* 色の面と枠 */
+      pat[y * PAT_STRIDE + x] = c;
+   }
+   g_run = pattern_run;
+   return 1;
+}
+
 #define SYM(n) do { *(void **)&n = dlsym(h, #n); if (!n) { fprintf(stderr, "dlsym %s\n", #n); return 1; } } while (0)
+
+static void (*get_av_info)(struct retro_system_av_info *);
+static int load_core(const char *core, const char *disk, struct retro_system_av_info *av)
+{
+   void *h = dlopen(core, RTLD_NOW);
+   if (!h) { fprintf(stderr, "%s\n", dlerror()); return 1; }
+   void (*retro_set_environment)(retro_environment_t); void (*retro_set_video_refresh)(retro_video_refresh_t);
+   void (*retro_set_audio_sample)(retro_audio_sample_t); void (*retro_set_audio_sample_batch)(retro_audio_sample_batch_t);
+   void (*retro_set_input_poll)(retro_input_poll_t); void (*retro_set_input_state)(retro_input_state_t);
+   void (*retro_init)(void); bool (*retro_load_game)(const struct retro_game_info *);
+   void (*retro_get_system_av_info)(struct retro_system_av_info *); void (*retro_run)(void);
+   SYM(retro_set_environment); SYM(retro_set_video_refresh); SYM(retro_set_audio_sample); SYM(retro_set_audio_sample_batch);
+   SYM(retro_set_input_poll); SYM(retro_set_input_state); SYM(retro_init); SYM(retro_load_game);
+   SYM(retro_get_system_av_info); SYM(retro_run);
+   g_run = retro_run;
+   if (getenv("X68TRACE")) trace_fp = fopen(getenv("X68TRACE"), "w");
+   *(void **)&core_vline_frac = dlsym(h, "px68k_vline_frac");
+   *(void **)&core_take_drawn = dlsym(h, "px68k_take_drawn_lines");
+   logf_("vline_frac=%s\n", core_vline_frac ? "yes" : "no");
+
+   { /* ファイル一覧の初期ディレクトリを、起動した FD イメージまたは .m3u のディレクトリにする（既定の / からたどる手間を省くため） */
+      char rp[PATH_MAX];
+      if (realpath(disk, rp)) { char *sl = strrchr(rp, '/'); if (sl) { sl[1] = '\0'; snprintf(opt_browse, sizeof opt_browse, "%s", rp); } }
+   }
+   retro_set_environment(env_cb);
+   retro_init();
+   install_quit_signals();
+   retro_set_video_refresh(video_cb); retro_set_audio_sample(audio1_cb); retro_set_audio_sample_batch(audiob_cb);
+   retro_set_input_poll(poll_cb); retro_set_input_state(input_cb);
+   struct retro_game_info gi = { .path = disk };
+   if (!retro_load_game(&gi)) { fprintf(stderr, "load_game failed\n"); return 1; }
+   get_av_info = retro_get_system_av_info; get_av_info(av);
+   return 0;
+}
 
 int main(int argc, char **argv)
 {
@@ -920,10 +1125,12 @@ int main(int argc, char **argv)
       else if (!strcmp(argv[i], "--midi-latency")) opt_midi_latency = atof(argv[++i]);
       else if (!strcmp(argv[i], "--pin")) opt_pin = 1;
       else if (!strcmp(argv[i], "--audio")) opt_audio = argv[++i];
+      else if (!strcmp(argv[i], "--video")) opt_video = argv[++i];
+      else if (!strcmp(argv[i], "--pattern")) opt_pattern = argv[++i];
       else if (!strcmp(argv[i], "--copy-every")) opt_copy_every = atoi(argv[++i]);
       else if (!strcmp(argv[i], "--frameskip")) opt_fskip = argv[++i];
    }
-   if (!core || !disk) {
+   if (!opt_pattern && (!core || !disk)) {
       fprintf(stderr,
          "使い方: px68k-pomera --core px68k_libretro.so --disk <FD イメージ|.m3u> --sys <keropi の親ディレクトリ> [オプション...]\n"
          "  --play              プレイ用オプション一式（スレッド分離・リフレッシュレート同期・CPU 固定・終了まで実行）\n"
@@ -933,7 +1140,8 @@ int main(int argc, char **argv)
          "  --midi-latency <ms> MIDI 送信のレイテンシ（既定 500）\n"
          "  --ram <1MB..12MB>   メモリ（既定 12MB）\n"
          "  --hdd <HDD イメージ> SASI HDD を接続する（起動は --disk の FD から。Human68k では C: になる）\n"
-         "  計測用: --headless --seconds <秒> --ppm <出力.ppm> ／ 環境変数 X68PROF・X68TRACE・X68FRAMEHASH\n"
+         "  --video <auto|sdl>  画面の出力（既定 auto: コンソールでは表示コントローラに直接出力。sdl: GPU で描画）\n"
+         "  計測用: --pattern <幅>x<高さ>@<fps>[:still|:switch|:odd]（--core なしでテストパターンを表示） ／ --headless --seconds <秒> --ppm <出力.ppm> ／ 環境変数 X68PROF・X68TRACE・X68FRAMEHASH\n"
          "  終了方法: ESC を 2 秒長押し／パッドの SELECT と START を 2 秒同時押し／X68000 ソフト側からの電源断\n");
       return 2;
    }
@@ -944,57 +1152,35 @@ int main(int argc, char **argv)
     * TZ を設定しておけば読み直さない */
    if (!getenv("TZ")) setenv("TZ", ":/etc/localtime", 1);
    tzset();
-   void *h = dlopen(core, RTLD_NOW);
-   if (!h) { fprintf(stderr, "%s\n", dlerror()); return 1; }
-   void (*retro_set_environment)(retro_environment_t); void (*retro_set_video_refresh)(retro_video_refresh_t);
-   void (*retro_set_audio_sample)(retro_audio_sample_t); void (*retro_set_audio_sample_batch)(retro_audio_sample_batch_t);
-   void (*retro_set_input_poll)(retro_input_poll_t); void (*retro_set_input_state)(retro_input_state_t);
-   void (*retro_init)(void); bool (*retro_load_game)(const struct retro_game_info *);
-   void (*retro_get_system_av_info)(struct retro_system_av_info *); void (*retro_run)(void);
-   SYM(retro_set_environment); SYM(retro_set_video_refresh); SYM(retro_set_audio_sample); SYM(retro_set_audio_sample_batch);
-   SYM(retro_set_input_poll); SYM(retro_set_input_state); SYM(retro_init); SYM(retro_load_game);
-   SYM(retro_get_system_av_info); SYM(retro_run);
-   g_run = retro_run;
-   if (getenv("X68TRACE")) trace_fp = fopen(getenv("X68TRACE"), "w");
-   *(void **)&core_vline_frac = dlsym(h, "px68k_vline_frac");
-   *(void **)&core_take_drawn = dlsym(h, "px68k_take_drawn_lines");
-   logf_("vline_frac=%s\n", core_vline_frac ? "yes" : "no");
-
-   if (disk) { /* ファイル一覧の初期ディレクトリを、起動した FD イメージまたは .m3u のディレクトリにする（既定の / からたどる手間を省くため） */
-      char rp[PATH_MAX];
-      if (realpath(disk, rp)) { char *sl = strrchr(rp, '/'); if (sl) { sl[1] = '\0'; snprintf(opt_browse, sizeof opt_browse, "%s", rp); } }
-   }
-   retro_set_environment(env_cb);
-   retro_init();
-   install_quit_signals();
-   retro_set_video_refresh(video_cb); retro_set_audio_sample(audio1_cb); retro_set_audio_sample_batch(audiob_cb);
-   retro_set_input_poll(poll_cb); retro_set_input_state(input_cb);
-   struct retro_game_info gi = { .path = disk };
-   if (!retro_load_game(&gi)) { fprintf(stderr, "load_game failed\n"); return 1; }
-   struct retro_system_av_info av; retro_get_system_av_info(&av);
+   struct retro_system_av_info av; memset(&av, 0, sizeof av);
+   if (opt_pattern) {
+      if (!pattern_open(opt_pattern)) { logf_("--pattern の指定が正しくありません: %s\n", opt_pattern); return 2; }
+      install_quit_signals();
+      av.timing.fps = cur_fps;
+   } else { int rc = load_core(core, disk, &av); if (rc) return rc; }
    double fps = av.timing.fps;
+   verify = getenv("X68VERIFY") != NULL;
 
-   SDL_Window *win = NULL; SDL_Renderer *ren = NULL; SDL_Texture *tex = NULL;
+   SDL_Texture *tex = NULL;
    int tw = 0, th = 0;
    if (!opt_headless) {
       SDL_SetHint(SDL_HINT_RENDER_DRIVER, "opengles2");
       if (SDL_Init(SDL_INIT_VIDEO | SDL_INIT_EVENTS | SDL_INIT_GAMECONTROLLER) != 0) { fprintf(stderr, "SDL_Init: %s\n", SDL_GetError()); return 1; }
       SDL_DisplayMode dm; SDL_GetDesktopDisplayMode(0, &dm);
       win = SDL_CreateWindow("px68k-bench", 0, 0, dm.w, dm.h, SDL_WINDOW_FULLSCREEN);
-      ren = SDL_CreateRenderer(win, -1, SDL_RENDERER_ACCELERATED | (opt_vsync ? SDL_RENDERER_PRESENTVSYNC : 0));
-      if (!ren) { fprintf(stderr, "renderer: %s\n", SDL_GetError()); return 1; }
-      SDL_RendererInfo ri; SDL_GetRendererInfo(ren, &ri);
-      const unsigned char *(*glGetString)(unsigned) = SDL_GL_GetProcAddress("glGetString");
-      logf_("video=%s display=%dx%d@%d renderer=%s GL_RENDERER=%s vsync=%d\n", SDL_GetCurrentVideoDriver(), dm.w, dm.h, dm.refresh_rate,
-              ri.name, glGetString ? (const char *)glGetString(0x1F01) : "?", opt_vsync);
+      if (!win) { fprintf(stderr, "window: %s\n", SDL_GetError()); return 1; }
+      vop_on = open_vop();
+      logf_("video=%s display=%dx%d@%d output=%s\n", SDL_GetCurrentVideoDriver(), dm.w, dm.h, dm.refresh_rate, vop_on ? "vop" : "sdl");
+      if (!vop_on && !open_renderer()) return 1;
       SDL_ShowCursor(SDL_DISABLE);
       SDL_SetRelativeMouseMode(SDL_TRUE); /* マウスは相対移動量として X68000 側へ渡す */
       kbd_open();
    }
 
-   retro_run(); /* 1 回目は初期化だけ */
-   if (!ft_cb) logf_("warn: frame time callback not set\n");
-   retro_get_system_av_info(&av); fps = av.timing.fps;
+   if (opt_threaded) { fb_pend = calloc(1024 * 1024, 2); fb_show = calloc(1024 * 1024, 2); }
+   g_run(); /* 1 回目は初期化だけ */
+   if (!ft_cb && !opt_pattern) logf_("warn: frame time callback not set\n");
+   if (get_av_info) { get_av_info(&av); fps = av.timing.fps; }
    if (cur_fps <= 0) cur_fps = fps;
    logf_("fps_after_init=%.3f\n", cur_fps);
    long nframes = opt_seconds > 0 ? (long)(opt_seconds * fps * 1.5) + 100 : 0x7fffffffL; /* 0 なら止めるまで */
@@ -1002,16 +1188,27 @@ int main(int argc, char **argv)
    double *tcore = calloc(STATN, sizeof(double)), *tpres = calloc(STATN, sizeof(double));
    pthread_t ath;
    if (opt_audio) { audio_rate = (unsigned)(av.timing.sample_rate + 0.5); ring_w = ring_r = 0; pthread_create(&ath, NULL, audio_thread, NULL); logf_("audio=%s rate=%u\n", opt_audio, audio_rate); }
-   if (opt_threaded && !opt_headless) { int rc = run_threaded(nframes, fps, ren, tcore, tpres); if (opt_audio) { audio_quit = 1; pthread_join(ath, NULL); printf("audio rate=%u starve=%ld xrun=%ld overflow=%ld\n", audio_rate, audio_starve, audio_xrun, ring_overflow); } if (opt_midi || midi_bytes) printf("midi bytes=%ld dropped_pad=%ld\n", midi_bytes, midi_dropped); if (log_dropped) printf("log dropped=%ld\n", log_dropped); return rc; }
+   if (opt_threaded && !opt_headless) { int rc = run_threaded(nframes, fps, tcore, tpres); if (opt_audio) { audio_quit = 1; pthread_join(ath, NULL); printf("audio rate=%u starve=%ld xrun=%ld overflow=%ld\n", audio_rate, audio_starve, audio_xrun, ring_overflow); } if (opt_midi || midi_bytes) printf("midi bytes=%ld dropped_pad=%ld\n", midi_bytes, midi_dropped); if (log_dropped) printf("log dropped=%ld\n", log_dropped); return rc; }
    long done = 0; double t0 = now_ms(); int quit = 0;
    for (; done < nframes && !quit && !shutdown_req && guest_acc_ms < opt_seconds * 1000; done++) {
       double fd = 1000.0 / cur_fps;
       double a = now_ms();
       if (ft_cb) ft_cb(ft_ref); /* 1 フレーム分の時間を渡す（RetroArch の固定フレームステップと同じ） */
-      retro_run();
+      g_run();
       double b = now_ms();
       if (opt_headless && opt_threaded && opt_sync_display) q_r = q_w; /* 画面なし: 描画側の代わりにキューを空ける（コピーを本番と同じく毎フレーム行う） */
-      if (!opt_headless) {
+      if (!opt_headless && vop_on) {
+         SDL_Event e;
+         while (SDL_PollEvent(&e)) if (e.type == SDL_QUIT || (e.type == SDL_KEYDOWN && e.key.keysym.sym == SDLK_ESCAPE)) quit = 1;
+         int ret = vop_wait(1000); /* 前の絵が切り替わるまで待つ（SDL の描画と同じ） */
+         if (ret == 0 && fb_dirty && last_fb && vop_can_show(last_w, last_h)) {
+            static int k; k = (k + 1) % VOP_NBUF;
+            copy_frame((uint16_t *)vop.map[k], vop.pitch, last_fb, last_pitch, last_w, last_h);
+            ret = vop_show(k, last_w, last_h, NULL);
+            if (ret == 0) { fb_dirty = 0; if (opt_vsync) ret = vop_wait(1000); }
+         }
+         if (ret) { logf_("vop: 表示に失敗したため SDL2 で描画します: %s\n", strerror(-ret)); vop_restore(); vop_on = 0; if (!open_renderer()) quit = 1; }
+      } else if (!opt_headless) {
          SDL_Event e;
          while (SDL_PollEvent(&e)) if (e.type == SDL_QUIT || (e.type == SDL_KEYDOWN && e.key.keysym.sym == SDLK_ESCAPE)) quit = 1;
          if (fb_dirty && last_fb) {
@@ -1063,6 +1260,7 @@ int main(int argc, char **argv)
           sp / done, tpres[done / 2], tpres[done * 9 / 10], tpres[done - 1], 1000.0 / cur_fps, last_w, last_h, audio_frames);
    if (opt_threaded && opt_sync_display) printf("queue rows_copied=%ld verify_bad=%ld\n", q_rows_copied, q_verify_bad);
    write_ppm(opt_ppm);
+   if (vop_on) vop_restore();
    if (!opt_headless) SDL_Quit();
    return 0;
 }
